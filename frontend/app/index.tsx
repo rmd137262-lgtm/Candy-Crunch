@@ -17,7 +17,7 @@ import {
   ImageBackground,
 } from 'react-native';
 import { Audio } from 'expo-av';
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 let ROWS = 9;
 let COLS = 7;
@@ -27,7 +27,7 @@ const boardWidth = tileSize * 7;
 const boardHeight = tileSize * 9;
 
 const MAP_W = SCREEN_WIDTH;
-const MAP_H = 700;
+const MAP_H = SCREEN_HEIGHT -85;
 
 const BASE_CANDIES = ['red', 'blue', 'egg', 'star', 'purple_gold'];
 
@@ -80,7 +80,15 @@ const MAP_CONFIGS = [
 const GAME_LEVELS = [
   { id: 1, moves: 26, cols: 7, rows: 9, crates: [39, 40, 41, 46, 47, 48, 53] },
   { id: 2, moves: 25, cols: 7, rows: 9, crates: [49, 50, 51, 52, 53, 54, 55, 46, 47] },
-  { id: 3, moves: 25, cols: 7, rows: 9 ,crates: [39, 40, 41, 42, 43, 44, 45, 46, 47] },
+  { id: 3, moves: 25, cols: 7, rows: 9, crates: [39, 40, 41, 42, 43, 44, 45, 46, 47] },
+  { id: 4, moves: 24, cols: 7, rows: 9, crates: [28, 29, 30, 35, 36, 37, 42, 43, 44, 50, 51] },
+  { id: 5, moves: 24, cols: 7, rows: 9, crates: [21, 22, 23, 24, 25, 26, 27, 49, 50, 51, 52, 53] },
+  { id: 6, moves: 23, cols: 7, rows: 9, crates: [14, 15, 21, 22, 35, 36, 37, 52, 53, 54, 59, 60] },
+  { id: 7, moves: 23, cols: 7, rows: 9, crates: [30, 31, 32, 37, 38, 39, 44, 45, 46, 51, 52, 53, 58, 59] },
+  { id: 8, moves: 22, cols: 7, rows: 9, crates: [16, 17, 18, 23, 24, 25, 42, 43, 44, 45, 46, 47, 48, 56, 57] },
+  { id: 9, moves: 22, cols: 7, rows: 9, crates: [21, 23, 25, 27, 35, 37, 39, 41, 49, 51, 53, 55, 57, 59, 61] },
+  { id: 10, moves: 20, cols: 7, rows: 9, crates: [28, 29, 30, 31, 32, 33, 34, 42, 43, 44, 45, 46, 47, 48, 56, 57, 58] },
+  { id: 11, moves: 20, cols: 7, rows: 9, crates: [14, 15, 16, 17, 18, 19, 20, 35, 36, 37, 38, 39, 40, 41, 56, 57, 58, 59, 60, 61, 62] },
 ];
 
 let bgmInstance: Audio.Sound | null = null;
@@ -310,24 +318,26 @@ export default function GameScreen() {
     return () => clearInterval(interval);
   }, [shards.length]);
 
-  const makeCrates = (crateCount = 8, activeRows = ROWS, activeCols = COLS) => {
-  return[39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69];
+  const makeCrates = (lvlCfg: any) => {
+    return [...lvlCfg.crates];
   };
 
   const nextLevel = () => {
-    const nextLvl = currentLevel < 10 ? currentLevel + 1 : 1;
+    const nextLvl = currentLevel < 11 ? currentLevel + 1 : 1;
     setCurrentLevel(nextLvl);
-    resetGame(nextLvl);
+    setResult(null);
+    setScreen('home');
   };
 
   const resetGame = (targetLvl?: number) => {
     const lvlNum = typeof targetLvl === "number" ? targetLvl : currentLevel;
+    setCurrentLevel(lvlNum);
     const lvlCfg = GAME_LEVELS.find((l) => l.id === lvlNum) || GAME_LEVELS[0];
     COLS = lvlCfg.cols;
     ROWS = lvlCfg.rows;
     setMoves(lvlCfg.moves);
     setResult(null);
-    const startingCrates = makeCrates();
+    const startingCrates = makeCrates(lvlCfg);
     const crateSet = new Set(startingCrates);
     const newBoard: string[] = [];
 
@@ -954,7 +964,6 @@ export default function GameScreen() {
         resizeMode="cover"
       >
         <View style={loadingStyles.bottomBox}>
-          <Text style={loadingStyles.loadingText}>Loading...</Text>
           <View style={loadingStyles.barBackground}>
             <Animated.View style={[loadingStyles.barFill, { width: barWidth }]} />
           </View>
@@ -1547,10 +1556,20 @@ export default function GameScreen() {
             <Text style={styles.resultMessage}>
               {result === 'win' ? 'You cleared every crate!' : `${crateCells.length} crates left. Try again!`}
             </Text>
-            <Pressable onPress={result === 'win' && currentLevel < 10 ? nextLevel : () => resetGame(currentLevel)} style={styles.resultPrimary}>
-              <Text style={styles.resultPrimaryText}>{result === 'win' ? (currentLevel === 10 ? 'PLAY AGAIN' : `NEXT LEVEL (${currentLevel + 1})`) : 'RETRY'}</Text>
+            <Pressable onPress={result === 'win' ? nextLevel : () => resetGame(currentLevel)} style={styles.resultPrimary}>
+              <Text style={styles.resultPrimaryText}>{result === 'win' ? 'NEXT LEVEL' : 'PLAY AGAIN'}</Text>
             </Pressable>
-            <Pressable onPress={() => setScreen('home')} style={styles.resultSecondary}>
+            <Pressable
+              onPress={() => {
+                if (result === 'win') {
+                  const nextLvl = currentLevel < 11 ? currentLevel + 1 : 1;
+                  setCurrentLevel(nextLvl);
+                }
+                setResult(null);
+                setScreen('home');
+              }}
+              style={styles.resultSecondary}
+            >
               <Text style={styles.resultSecondaryText}>HOME</Text>
             </Pressable>
           </View>

@@ -52,10 +52,7 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/loading_screen.png",
-          "imageWidth": 240,
-          "resizeMode": "contain",
-          "backgroundColor": "#F1F3F8"
+          "backgroundColor": "#FFFFFF"
         }
       ],
       "expo-audio",
