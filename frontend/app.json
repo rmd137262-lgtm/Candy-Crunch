@@ -52,7 +52,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#FFFFFF"
+          "backgroundColor": "#FEDCB4",
+          "image": "./assets/images/app_icon.png",
+          "imageWidth": 0
         }
       ],
       "expo-audio",
