@@ -14,6 +14,7 @@ import {
   StatusBar,
   Dimensions,
   Platform,
+  ImageBackground,
 } from 'react-native';
 import { Audio } from 'expo-av';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -147,6 +148,16 @@ interface LaserLine {
 }
 
 export default function GameScreen() {
+  const [isLoading, setIsLoading] = useState(true);
+  const progressAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.timing(progressAnim, {
+      toValue: 1,
+      duration: 2500,
+      useNativeDriver: false,
+    }).start(() => setIsLoading(false));
+  }, []);
   const [screen, setScreen] = useState<'home' | 'game'>('home');
   useEffect(() => {
   if (screen === 'home') {
@@ -931,7 +942,26 @@ export default function GameScreen() {
   }
 
   const crateSet = new Set(crateCells);
-
+   if (isLoading) {
+    const barWidth = progressAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: ['0%', '100%'],
+    });
+    return (
+      <ImageBackground
+        source={require('../assets/images/loading_screen.png')}
+        style={loadingStyles.fullScreen}
+        resizeMode="cover"
+      >
+        <View style={loadingStyles.bottomBox}>
+          <Text style={loadingStyles.loadingText}>Loading...</Text>
+          <View style={loadingStyles.barBackground}>
+            <Animated.View style={[loadingStyles.barFill, { width: barWidth }]} />
+          </View>
+        </View>
+      </ImageBackground>
+    );
+  }
   if (screen === 'home') {
     const currentMap = MAP_CONFIGS[0];
     return (
@@ -1624,4 +1654,41 @@ const styles = StyleSheet.create({
   resultPrimaryText: { fontSize: 16, fontWeight: '800', color: '#FFF' },
   resultSecondary: { padding: 8 },
   resultSecondaryText: { fontSize: 14, fontWeight: '700', color: '#888' },
+});
+  const loadingStyles = StyleSheet.create({
+  fullScreen: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+  },
+  bottomBox: {
+    width: '80%',
+    marginBottom: 60,
+    alignItems: 'center',
+  },
+  loadingText: {
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: 'bold',
+    marginBottom: 8,
+    textShadowColor: 'rgba(0, 0, 0, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 4,
+  },
+  barBackground: {
+    width: '100%',
+    height: 14,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  barFill: {
+    height: '100%',
+    backgroundColor: '#FF4081',
+    borderRadius: 10,
+  },
 });
