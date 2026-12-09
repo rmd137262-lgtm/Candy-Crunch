@@ -1,0 +1,203 @@
+=== LEVELS ===
+const GAME_LEVELS = [
+  { id: 1, moves: 26, cols: 7, rows: 9, crates: [39, 40, 41, 46, 47, 48, 53] },
+  { id: 2, moves: 25, cols: 7, rows: 9, crates: [49, 50, 51, 52, 53, 54, 55, 46, 47] },
+  { id: 3, moves: 25, cols: 7, rows: 9, crates: [39, 40, 41, 42, 43, 44, 45, 46, 47] },
+  { id: 4, moves: 24, cols: 7, rows: 9, crates: [28, 29, 30, 35, 36, 37, 42, 43, 44, 50, 51] },
+  { id: 5, moves: 24, cols: 7, rows: 9, crates: [21, 22, 23, 24, 25, 26, 27, 49, 50, 51, 52, 53] },
+  { id: 6, moves: 23, cols: 7, rows: 9, crates: [14, 15, 21, 22, 35, 36, 37, 52, 53, 54, 59, 60] },
+  { id: 7, moves: 23, cols: 7, rows: 9, crates: [30, 31, 32, 37, 38, 39, 44, 45, 46, 51, 52, 53, 58, 59] },
+  { id: 8, moves: 22, cols: 7, rows: 9, crates: [16, 17, 18, 23, 24, 25, 42, 43, 44, 45, 46, 47, 48, 56, 57] },
+  { id: 9, moves: 22, cols: 7, rows: 9, crates: [21, 23, 25, 27, 35, 37, 39, 41, 49, 51, 53, 55, 57, 59, 61] },
+  { id: 10, moves: 20, cols: 7, rows: 9, crates: [28, 29, 30, 31, 32, 33, 34, 42, 43, 44, 45, 46, 47, 48, 56, 57, 58] },
+  { id: 11, moves: 20, cols: 7, rows: 9, crates: [14, 15, 16, 17, 18, 19, 20, 35, 36, 37, 38, 39, 40, 41, 56, 57, 58, 59, 60, 61, 62] },
+];
+
+let bgmInstance: Audio.Sound | null = null;
+let isMutedState = false;
+
+const playEffect = async (asset: any, volume = 1.0) => {
+  if (isMutedState) return;
+  try {
+    const { sound } = await Audio.Sound.createAsync(asset, { volume });
+    await sound.playAsync();
+    sound.setOnPlaybackStatusUpdate((status) => {
+      if (status.isLoaded && status.didJustFinish) {
+        sound.unloadAsync();
+      }
+    });
+  } catch (e) {
+    console.log('Audio play error:', e);
+  }
+};
+
+const soundManager = {
+  playPop: () => playEffect(require('../assets/sounds/candy_pop.wav')),
+  playBlast: () => playEffect(require('../assets/sounds/blast.mp3')),
+  playSwap: () => playEffect(require('../assets/sounds/match_pop.mp3')),
+  playCombo: () => playEffect(require('../assets/sounds/combo.wav')),
+  playInvalid: () => playEffect(require('../assets/sounds/invalid_move.wav')),
+  playWin: () => playEffect(require('../assets/sounds/win.mp3')),
+  playOver: () => playEffect(require('../assets/sounds/over.wav')),
+  playBGM: async () => {
+    if (isMutedState || bgmInstance) return;
+    try {
+      const { sound } = await Audio.Sound.createAsync(
+        require('../assets/sounds/bgm_map.mp3'),
+        { isLooping: true, volume: 0.4 }
+      );
+      bgmInstance = sound;
+      await sound.playAsync();
+    } catch (e) {
+      console.log('BGM error:', e);
+    }
+  },
+  stopBGM: async () => {
+    if (bgmInstance) {
+      await bgmInstance.stopAsync();
+      await bgmInstance.unloadAsync();
+      bgmInstance = null;
+    }
+  },
+  toggleMute: async () => {
+    isMutedState = !isMutedState;
+    if (bgmInstance) {
+      await bgmInstance.setIsMutedAsync(isMutedState);
+    }
+    return isMutedState;
+  },
+  getMuted: () => isMutedState,
+};
+
+interface LaserLine {
+  id: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+}
+
+export default function GameScreen() {
+  const [isLoading, setIsLoading] = useState(true);
+  const progressAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.timing(progressAnim, {
+      toValue: 1,
+      duration: 2500,
+      useNativeDriver: false,
+    }).start(() => setIsLoading(false));
+  }, []);
+  const [screen, setScreen] = useState<'home' | 'game'>('home');
+  useEffect(() => {
+  if (screen === 'home') {
+    soundManager.playBGM();
+  } else {
+    soundManager.stopBGM();
+  }
+=== SHARDS & RESET ===
+        newShards.push({
+          id: `shard_${now}_${idx}_${i}`,
+          x: cx,
+          y: cy,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 2.5,
+          color: pColor,
+          size: 7 + Math.random() * 4,
+          alpha: 1,
+        });
+      }
+    });
+
+    setShards((prev) => [...prev, ...newShards]);
+    setBurstDots((prev) => [...prev, ...newDots]);
+
+    setTimeout(() => {
+      setBurstDots([]);
+    }, 180);
+  };
+  useEffect(() => {
+    if (shards.length === 0) return;
+    const interval = setInterval(() => {
+      setShards((prev) => {
+        if (prev.length === 0) return [];
+        return prev
+          .map((s) => ({
+            ...s,
+            x: s.x + s.vx,
+            y: s.y + s.vy,
+            vy: s.vy + 0.55, // Gravity drop
+            rot: s.rot + 12,
+            size: Math.max(0, s.size - 0.2),
+          }))
+          .filter((s) => s.size > 1.5);
+      });
+    }, 16);
+    return () => clearInterval(interval);
+  }, [shards.length]);
+
+  const makeCrates = (lvlCfg: any) => {
+    return [...lvlCfg.crates];
+  };
+
+  const nextLevel = () => {
+    const nextLvl = currentLevel < 11 ? currentLevel + 1 : 1;
+    setCurrentLevel(nextLvl);
+    setResult(null);
+    setScreen('home');
+  };
+
+  const resetGame = (targetLvl?: number) => {
+    const lvlNum = typeof targetLvl === "number" ? targetLvl : currentLevel;
+    setCurrentLevel(lvlNum);
+    const lvlCfg = GAME_LEVELS.find((l) => l.id === lvlNum) || GAME_LEVELS[0];
+    COLS = lvlCfg.cols;
+    ROWS = lvlCfg.rows;
+    setMoves(lvlCfg.moves);
+    setResult(null);
+    const startingCrates = makeCrates(lvlCfg);
+    const crateSet = new Set(startingCrates);
+    const newBoard: string[] = [];
+
+    for (let index = 0; index < ROWS * COLS; index++) {
+      const r = Math.floor(index / COLS);
+      const c = index % COLS;
+      let candy = BASE_CANDIES[Math.floor(Math.random() * BASE_CANDIES.length)];
+      if (!crateSet.has(index)) {
+        for (let attempt = 0; attempt < 16; attempt++) {
+          candy = BASE_CANDIES[Math.floor(Math.random() * BASE_CANDIES.length)];
+          const horizontal =
+            c >= 2 &&
+            !crateSet.has(index - 1) &&
+            !crateSet.has(index - 2) &&
+            newBoard[index - 1] === candy &&
+            newBoard[index - 2] === candy;
+          const vertical =
+            r >= 2 &&
+            !crateSet.has(index - COLS) &&
+            !crateSet.has(index - COLS * 2) &&
+            newBoard[index - COLS] === candy &&
+            newBoard[index - COLS * 2] === candy;
+          if (!horizontal && !vertical) break;
+        }
+      }
+      newBoard.push(candy);
+    }
+
+    crateRef.current = startingCrates;
+    setCrateCells(startingCrates);
+    setBoard(newBoard);
+    boardRef.current = newBoard;
+    setMoves(STARTING_MOVES);
+    movesRef.current = STARTING_MOVES;
+    setGameOver(false);
+    gameOverRef.current = false;
+    isAnimatingRef.current = false;
+    touchStartRef.current = null;
+    setResult(null);
+    setLasers([]);
+    setMatchedIndicesState([]);
+    setShards([]);
+    setBurstDots([]);
+  };
+    const activateColorBomb = () => {

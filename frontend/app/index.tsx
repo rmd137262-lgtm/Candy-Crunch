@@ -77,18 +77,239 @@ const MAP_CONFIGS = [
   },
 ];
 
+const TARGET_ASSETS: Record<string, any> = {
+  crate: require('../assets/images/target_bakery_crate.png'),
+  chocolate: require('../assets/images/target_chocolate_biscuit.png'),
+  framed_jelly: require('../assets/images/target_framed_jelly.png'),
+  strawberry: require('../assets/images/target_strawberry_jelly.png'),
+};
+
 const GAME_LEVELS = [
-  { id: 1, moves: 26, cols: 7, rows: 9, crates: [39, 40, 41, 46, 47, 48, 53] },
-  { id: 2, moves: 25, cols: 7, rows: 9, crates: [49, 50, 51, 52, 53, 54, 55, 46, 47] },
-  { id: 3, moves: 25, cols: 7, rows: 9, crates: [39, 40, 41, 42, 43, 44, 45, 46, 47] },
-  { id: 4, moves: 24, cols: 7, rows: 9, crates: [28, 29, 30, 35, 36, 37, 42, 43, 44, 50, 51] },
-  { id: 5, moves: 24, cols: 7, rows: 9, crates: [21, 22, 23, 24, 25, 26, 27, 49, 50, 51, 52, 53] },
-  { id: 6, moves: 23, cols: 7, rows: 9, crates: [14, 15, 21, 22, 35, 36, 37, 52, 53, 54, 59, 60] },
-  { id: 7, moves: 23, cols: 7, rows: 9, crates: [30, 31, 32, 37, 38, 39, 44, 45, 46, 51, 52, 53, 58, 59] },
-  { id: 8, moves: 22, cols: 7, rows: 9, crates: [16, 17, 18, 23, 24, 25, 42, 43, 44, 45, 46, 47, 48, 56, 57] },
-  { id: 9, moves: 22, cols: 7, rows: 9, crates: [21, 23, 25, 27, 35, 37, 39, 41, 49, 51, 53, 55, 57, 59, 61] },
-  { id: 10, moves: 20, cols: 7, rows: 9, crates: [28, 29, 30, 31, 32, 33, 34, 42, 43, 44, 45, 46, 47, 48, 56, 57, 58] },
-  { id: 11, moves: 20, cols: 7, rows: 9, crates: [14, 15, 16, 17, 18, 19, 20, 35, 36, 37, 38, 39, 40, 41, 56, 57, 58, 59, 60, 61, 62] },
+  {
+    id: 1,
+    moves: 26,
+    cols: 7,
+    rows: 9,
+    crates: [
+      39,
+      40,
+      41,
+      46,
+      47,
+      48,
+      53
+    ],
+    targetType: "crate"
+  },
+  {
+    id: 2,
+    moves: 31,
+    cols: 7,
+    rows: 9,
+    crates: [
+      46,
+      47,
+      49,
+      51,
+      52,
+      53,
+      55
+    ],
+    targetType: "strawberry"
+  },
+  {
+    id: 3,
+    moves: 25,
+    cols: 7,
+    rows: 9,
+    crates: [
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47
+    ],
+    targetType: "chocolate"
+  },
+  {
+    id: 4,
+    moves: 24,
+    cols: 7,
+    rows: 9,
+    crates: [
+      28,
+      29,
+      30,
+      35,
+      36,
+      37,
+      42,
+      43,
+      44,
+      50,
+      51
+    ],
+    targetType: "framed_jelly"
+  },
+  {
+    id: 5,
+    moves: 24,
+    cols: 7,
+    rows: 9,
+    crates: [
+      21,
+      23,
+      24,
+      25,
+      27,
+      49,
+      50,
+      51,
+      52,
+      53
+    ],
+    targetType: "crate"
+  },
+  {
+    id: 6,
+    moves: 23,
+    cols: 7,
+    rows: 9,
+    crates: [
+      14,
+      15,
+      21,
+      22,
+      35,
+      36,
+      37,
+      52,
+      53,
+      54,
+      59,
+      60
+    ],
+    targetType: "strawberry"
+  },
+  {
+    id: 7,
+    moves: 23,
+    cols: 7,
+    rows: 9,
+    crates: [
+      30,
+      31,
+      32,
+      37,
+      38,
+      39,
+      44,
+      45,
+      46,
+      51,
+      52,
+      53,
+      58,
+      59
+    ],
+    targetType: "chocolate"
+  },
+  {
+    id: 8,
+    moves: 22,
+    cols: 7,
+    rows: 9,
+    crates: [
+      16,
+      17,
+      18,
+      23,
+      24,
+      25,
+      42,
+      44,
+      45,
+      46,
+      48,
+      56,
+      57
+    ],
+    targetType: "framed_jelly"
+  },
+  {
+    id: 9,
+    moves: 22,
+    cols: 7,
+    rows: 9,
+    crates: [
+      21,
+      23,
+      25,
+      27,
+      35,
+      37,
+      39,
+      41,
+      49,
+      51,
+      53,
+      55,
+      57,
+      59,
+      61
+    ],
+    targetType: "crate"
+  },
+  {
+    id: 10,
+    moves: 20,
+    cols: 7,
+    rows: 9,
+    crates: [
+      28,
+      30,
+      31,
+      32,
+      34,
+      42,
+      44,
+      45,
+      46,
+      48,
+      56,
+      57,
+      58
+    ],
+    targetType: "strawberry"
+  },
+  {
+    id: 11,
+    moves: 20,
+    cols: 7,
+    rows: 9,
+    crates: [
+      14,
+      16,
+      17,
+      18,
+      20,
+      35,
+      37,
+      38,
+      39,
+      41,
+      56,
+      58,
+      59,
+      60,
+      62
+    ],
+    targetType: "chocolate"
+  }
 ];
 
 let bgmInstance: Audio.Sound | null = null;
@@ -155,6 +376,9 @@ interface LaserLine {
   toY: number;
 }
 
+type BoosterType = 'hand' | 'bomb' | 'hammer';
+type BoosterCounts = Record<BoosterType, number>;
+
 export default function GameScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const progressAnim = useRef(new Animated.Value(0)).current;
@@ -175,14 +399,20 @@ export default function GameScreen() {
   }
 }, [screen]);
   const [currentLevel, setCurrentLevel] = useState<number>(1);
+  const lvlCfg = GAME_LEVELS.find((level) => level.id === currentLevel) || GAME_LEVELS[0];
   const [activeModal, setActiveModal] = useState<string | null>(null);
   const [board, setBoard] = useState<string[]>([]);
   const [shards, setShards] = useState<any[]>([]);
   const [burstDots, setBurstDots] = useState<any[]>([]);
-  const [electricBombActive, setElectricBombActive] = useState(false);
-  const [score, setScore] = useState(0);
   const [moves, setMoves] = useState<number>(STARTING_MOVES);
   const [crateCells, setCrateCells] = useState<number[]>([]);
+  const [boosterCounts, setBoosterCounts] = useState<BoosterCounts>({
+    hand: 3,
+    bomb: 2,
+    hammer: 5,
+  });
+  const [activeBooster, setActiveBooster] = useState<BoosterType | null>(null);
+  const [handFirstIndex, setHandFirstIndex] = useState<number | null>(null);
   const [gameOver, setGameOver] = useState<boolean>(false);
   const [result, setResult] = useState<'win' | 'lose' | null>(null);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
@@ -202,6 +432,8 @@ export default function GameScreen() {
   const boardRef = useRef<string[]>([]);
   const movesRef = useRef<number>(STARTING_MOVES);
   const crateRef = useRef<number[]>([]);
+  const boosterCountsRef = useRef<BoosterCounts>({ hand: 3, bomb: 2, hammer: 5 });
+  const activeBoosterRef = useRef<BoosterType | null>(null);
   const gameOverRef = useRef<boolean>(false);
   const touchStartRef = useRef<{ x: number; y: number; index: number } | null>(null);
   const dragPosition = useRef(new Animated.ValueXY()).current;
@@ -211,6 +443,7 @@ export default function GameScreen() {
   const handleSwipeMoveRef = useRef<
     (startIndex: number, direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => void
   >(() => {});
+  const handleBoosterBoardTapRef = useRef<(index: number) => void>(() => {});
   const spinAnim = useRef(new Animated.Value(0)).current;
     useEffect(() => {
     Animated.loop(
@@ -332,6 +565,9 @@ export default function GameScreen() {
   const resetGame = (targetLvl?: number) => {
     const lvlNum = typeof targetLvl === "number" ? targetLvl : currentLevel;
     setCurrentLevel(lvlNum);
+    activeBoosterRef.current = null;
+    setActiveBooster(null);
+    setHandFirstIndex(null);
     const lvlCfg = GAME_LEVELS.find((l) => l.id === lvlNum) || GAME_LEVELS[0];
     COLS = lvlCfg.cols;
     ROWS = lvlCfg.rows;
@@ -370,8 +606,8 @@ export default function GameScreen() {
     setCrateCells(startingCrates);
     setBoard(newBoard);
     boardRef.current = newBoard;
-    setMoves(STARTING_MOVES);
-    movesRef.current = STARTING_MOVES;
+    setMoves(lvlCfg.moves);
+    movesRef.current = lvlCfg.moves;
     setGameOver(false);
     gameOverRef.current = false;
     isAnimatingRef.current = false;
@@ -382,43 +618,6 @@ export default function GameScreen() {
     setShards([]);
     setBurstDots([]);
   };
-    const activateColorBomb = () => {
-    try { soundManager.playPop?.(); } catch(e){}
-    setElectricBombActive(true);
-
-    const existing = board.filter((b) => b && b !== 'bomb');
-    if (!existing.length) {
-      setElectricBombActive(false);
-      return;
-    }
-    const chosenColor = existing[Math.floor(Math.random() * existing.length)];
-
-    const blastIndices: number[] = [];
-    board.forEach((b, idx) => {
-      if (b === chosenColor) {
-        blastIndices.push(idx);
-      }
-    });
-
-    setMatchedIndicesState(blastIndices);
-    setScore((prev) => prev + blastIndices.length * 100);
-    triggerBoardBurst(blastIndices, false);
-
-    setTimeout(() => {
-      setElectricBombActive(false);
-      try {
-        let nextBoard = [...board];
-        blastIndices.forEach((idx) => {
-          nextBoard[idx] = '';
-        });
-        applyGravityAndFill(nextBoard, blastIndices, movesRef.current, []);
-      } catch (err) {
-        console.log('Gravity err:', err);
-      }
-      setMatchedIndicesState([]);
-    }, 0);
-  };
-
   const getIndicesMatchesWithSpecials = (
     currentBoard: string[],
     blockedCells = crateRef.current,
@@ -507,6 +706,7 @@ export default function GameScreen() {
   remainingMoves: number,
   specialCreations: { index: number; type: string }[] = [],
   directCrateHits: number[] = [],
+  suppressAdjacentCrateHits = false,
 ) => {
   isAnimatingRef.current = true;
   soundManager.playPop();
@@ -535,18 +735,20 @@ export default function GameScreen() {
     matchedIndices.forEach((idx) => {
       newBoard[idx] = '';
 
-      const r = Math.floor(idx / COLS);
-      const c = idx % COLS;
+      if (!suppressAdjacentCrateHits) {
+        const r = Math.floor(idx / COLS);
+        const c = idx % COLS;
 
-      [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].forEach(([nr, nc]) => {
-        if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS) return;
-        const neighbor = nr * COLS + nc;
+        [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].forEach(([nr, nc]) => {
+          if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS) return;
+          const neighbor = nr * COLS + nc;
 
-        if (remainingCrates.has(neighbor)) {
-          brokenCrateList.push(neighbor);
-          remainingCrates.delete(neighbor);
-        }
-      });
+          if (remainingCrates.has(neighbor)) {
+            brokenCrateList.push(neighbor);
+            remainingCrates.delete(neighbor);
+          }
+        });
+      }
     });
 
     // Target collection trigger (Agar aapne target flight function banaya hai)
@@ -656,6 +858,163 @@ export default function GameScreen() {
     }
   }, 220); // 320ms ko reduce karke 220ms kiya gaya for instant feedback
 };
+
+  const deactivateBooster = () => {
+    activeBoosterRef.current = null;
+    setActiveBooster(null);
+    setHandFirstIndex(null);
+  };
+
+  const consumeBooster = (booster: BoosterType) => {
+    const nextCounts = {
+      ...boosterCountsRef.current,
+      [booster]: Math.max(0, boosterCountsRef.current[booster] - 1),
+    };
+    boosterCountsRef.current = nextCounts;
+    setBoosterCounts(nextCounts);
+  };
+
+  const selectBooster = (booster: BoosterType) => {
+    if (gameOverRef.current || isAnimatingRef.current) return;
+    if (activeBoosterRef.current === booster) {
+      deactivateBooster();
+      soundManager.playPop();
+      return;
+    }
+    if (boosterCountsRef.current[booster] <= 0) return;
+
+    activeBoosterRef.current = booster;
+    setActiveBooster(booster);
+    setHandFirstIndex(null);
+    soundManager.playPop();
+  };
+
+  const completeHandSwap = (firstIndex: number, secondIndex: number) => {
+    const currentBoard = [...boardRef.current];
+    const swappedBoard = [...currentBoard];
+    [swappedBoard[firstIndex], swappedBoard[secondIndex]] = [
+      swappedBoard[secondIndex],
+      swappedBoard[firstIndex],
+    ];
+
+    const dx = ((secondIndex % COLS) - (firstIndex % COLS)) * tileSize;
+    const dy = (Math.floor(secondIndex / COLS) - Math.floor(firstIndex / COLS)) * tileSize;
+    isAnimatingRef.current = true;
+    setDraggedIndex(firstIndex);
+    setSwapTargetIndex(secondIndex);
+    dragPosition.setValue({ x: 0, y: 0 });
+    swapPosition.setValue({ x: 0, y: 0 });
+
+    Animated.parallel([
+      Animated.timing(dragPosition, {
+        toValue: { x: dx, y: dy },
+        duration: 180,
+        useNativeDriver: false,
+      }),
+      Animated.timing(swapPosition, {
+        toValue: { x: -dx, y: -dy },
+        duration: 180,
+        useNativeDriver: false,
+      }),
+    ]).start(() => {
+      clearDrag();
+      boardRef.current = swappedBoard;
+      setBoard(swappedBoard);
+      consumeBooster('hand');
+      deactivateBooster();
+
+      const { matched, specialCreations } = getIndicesMatchesWithSpecials(
+        swappedBoard,
+        crateRef.current,
+        [firstIndex, secondIndex],
+      );
+      if (matched.length > 0) {
+        applyGravityAndFill(swappedBoard, matched, movesRef.current, specialCreations);
+      } else {
+        isAnimatingRef.current = false;
+      }
+    });
+  };
+
+  const handleBoosterBoardTap = (index: number) => {
+    const booster = activeBoosterRef.current;
+    if (!booster || gameOverRef.current || isAnimatingRef.current) return;
+
+    const currentBoard = boardRef.current;
+    const isCrate = crateRef.current.includes(index);
+    if (index < 0 || index >= currentBoard.length) return;
+
+    if (booster === 'hand') {
+      if (isCrate || !currentBoard[index]) return;
+
+      if (handFirstIndex === null) {
+        setHandFirstIndex(index);
+        return;
+      }
+
+      if (handFirstIndex === index) {
+        setHandFirstIndex(null);
+        return;
+      }
+
+      const firstRow = Math.floor(handFirstIndex / COLS);
+      const firstCol = handFirstIndex % COLS;
+      const row = Math.floor(index / COLS);
+      const col = index % COLS;
+      const adjacent = Math.abs(firstRow - row) + Math.abs(firstCol - col) === 1;
+      if (adjacent && !crateRef.current.includes(handFirstIndex) && currentBoard[handFirstIndex]) {
+        soundManager.playSwap();
+        completeHandSwap(handFirstIndex, index);
+      } else {
+        setHandFirstIndex(index);
+      }
+      return;
+    }
+
+    if (booster === 'hammer') {
+      if (!isCrate && !currentBoard[index]) return;
+      soundManager.playBlast();
+      consumeBooster('hammer');
+      deactivateBooster();
+      applyGravityAndFill(
+        currentBoard,
+        isCrate ? [] : [index],
+        movesRef.current,
+        [],
+        isCrate ? [index] : [],
+        true,
+      );
+      return;
+    }
+
+    const hitCandies: number[] = [];
+    const hitCrates: number[] = [];
+    const centerRow = Math.floor(index / COLS);
+    const centerCol = index % COLS;
+    for (let row = Math.max(0, centerRow - 1); row <= Math.min(ROWS - 1, centerRow + 1); row++) {
+      for (let col = Math.max(0, centerCol - 1); col <= Math.min(COLS - 1, centerCol + 1); col++) {
+        const targetIndex = row * COLS + col;
+        if (crateRef.current.includes(targetIndex)) {
+          hitCrates.push(targetIndex);
+        } else if (currentBoard[targetIndex]) {
+          hitCandies.push(targetIndex);
+        }
+      }
+    }
+
+    if (hitCandies.length === 0 && hitCrates.length === 0) return;
+    soundManager.playBlast();
+    consumeBooster('bomb');
+    deactivateBooster();
+    applyGravityAndFill(
+      currentBoard,
+      hitCandies,
+      movesRef.current,
+      [],
+      hitCrates,
+      true,
+    );
+  };
 
   const executeColorBumperBlast = (bombIndex: number, targetColor: string, otherIndex: number) => {
     isAnimatingRef.current = true;
@@ -877,8 +1236,9 @@ export default function GameScreen() {
   };
 
   const handlePointerDown = (event: any, index: number) => {
-    if (gameOverRef.current || movesRef.current <= 0) return;
-    if (new Set(crateRef.current).has(index)) return;
+    const boosterActive = activeBoosterRef.current !== null;
+    if (gameOverRef.current || (!boosterActive && movesRef.current <= 0)) return;
+    if (!boosterActive && crateRef.current.includes(index)) return;
     const { x, y } = getPointerPosition(event);
     touchStartRef.current = { x, y, index };
   };
@@ -891,6 +1251,11 @@ export default function GameScreen() {
     const threshold = 18;
 
     if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
+      if (activeBoosterRef.current) {
+        touchStartRef.current = null;
+        return;
+      }
+
       const startIndex = touchStartRef.current.index;
       touchStartRef.current = null;
 
@@ -901,6 +1266,16 @@ export default function GameScreen() {
 
       handleSwipeMove(startIndex, direction);
     }
+  };
+
+  const handleBoardPointerUp = (event: any, index: number) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || start.index !== index || !activeBoosterRef.current) return;
+
+    const { x, y } = getPointerPosition(event);
+    if (Math.abs(x - start.x) > 18 || Math.abs(y - start.y) > 18) return;
+    handleBoosterBoardTap(index);
   };
 
   const handlePointerUp = () => {
@@ -915,6 +1290,7 @@ export default function GameScreen() {
   };
 
   handleSwipeMoveRef.current = handleSwipeMove;
+  handleBoosterBoardTapRef.current = handleBoosterBoardTap;
   if (tilePanRespondersRef.current.length !== ROWS * COLS) {
     tilePanRespondersRef.current = Array.from({ length: ROWS * COLS }, (_, index) => {
       let swipeHandled = false;
@@ -922,9 +1298,9 @@ export default function GameScreen() {
       return PanResponder.create({
         onStartShouldSetPanResponder: () =>
           !gameOverRef.current &&
-          movesRef.current > 0 &&
           !isAnimatingRef.current &&
-          !crateRef.current.includes(index),
+          (activeBoosterRef.current !== null ||
+            (movesRef.current > 0 && !crateRef.current.includes(index))),
         onPanResponderGrant: () => {
           swipeHandled = false;
         },
@@ -940,11 +1316,24 @@ export default function GameScreen() {
           if (Math.abs(dx) <= threshold && Math.abs(dy) <= threshold) return;
 
           swipeHandled = true;
+          if (activeBoosterRef.current) return;
+
           const direction =
             Math.abs(dx) > Math.abs(dy)
               ? dx > 0 ? 'RIGHT' : 'LEFT'
               : dy > 0 ? 'DOWN' : 'UP';
           handleSwipeMoveRef.current(index, direction);
+        },
+        onPanResponderRelease: (_, gestureState) => {
+          touchStartRef.current = null;
+          if (
+            !swipeHandled &&
+            activeBoosterRef.current &&
+            Math.abs(gestureState.dx) <= 18 &&
+            Math.abs(gestureState.dy) <= 18
+          ) {
+            handleBoosterBoardTapRef.current(index);
+          }
         },
         onPanResponderTerminationRequest: () => false,
       });
@@ -952,6 +1341,47 @@ export default function GameScreen() {
   }
 
   const crateSet = new Set(crateCells);
+  const renderBoosterIcon = (booster: BoosterType, fontSize = 26) => {
+    if (booster === 'hand') return <Text style={{ fontSize }}>🖐️</Text>;
+    if (booster === 'bomb') return <Text style={{ fontSize }}>💣</Text>;
+
+    return (
+      <View style={{ width: 32, height: 32, transform: [{ rotate: '-35deg' }] }}>
+        <View style={{
+          position: 'absolute',
+          left: 13,
+          top: 10,
+          width: 7,
+          height: 21,
+          borderRadius: 3,
+          backgroundColor: '#8D5524',
+          borderWidth: 1,
+          borderColor: '#F4C095',
+        }} />
+        <View style={{
+          position: 'absolute',
+          left: 4,
+          top: 4,
+          width: 25,
+          height: 10,
+          borderRadius: 3,
+          backgroundColor: '#DDE4EC',
+          borderWidth: 1,
+          borderColor: '#FFFFFF',
+        }} />
+        <View style={{
+          position: 'absolute',
+          left: 4,
+          top: 4,
+          width: 8,
+          height: 10,
+          borderTopLeftRadius: 3,
+          borderBottomLeftRadius: 3,
+          backgroundColor: '#8F9AA8',
+        }} />
+      </View>
+    );
+  };
    if (isLoading) {
     const barWidth = progressAnim.interpolate({
       inputRange: [0, 1],
@@ -1159,7 +1589,13 @@ export default function GameScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Return to home screen"
-            onPress={() => { soundManager.playPop(); setScreen("home"); }}
+            onPress={() => {
+              soundManager.playPop();
+              activeBoosterRef.current = null;
+              setActiveBooster(null);
+              setHandFirstIndex(null);
+              setScreen("home");
+            }}
             style={[styles.homeButton, { backgroundColor: "#FF3366", borderColor: "#FFF", borderWidth: 1.5, flexDirection: "row", alignItems: "center", justifyContent: "center", paddingHorizontal: 12, minWidth: 70, height: 38, borderRadius: 19 }]}
           >
             <Text style={{ color: "#FFF", fontSize: 16, fontWeight: "900", marginRight: 4 }}>◀</Text>
@@ -1236,20 +1672,25 @@ export default function GameScreen() {
                     styles.tile,
                     { width: tileSize, height: tileSize },
                     Platform.OS === 'web' && ({ touchAction: 'none', userSelect: 'none' } as any),
+                    handFirstIndex === index && activeBooster === 'hand' && {
+                      borderWidth: 2,
+                      borderColor: '#FFD700',
+                      backgroundColor: 'rgba(255, 215, 0, 0.22)',
+                    },
                   ]}
                   {...(Platform.OS === 'web' ? {} : tilePanRespondersRef.current[index].panHandlers)}
                    // @ts-ignore
                   onPointerDown={Platform.OS === 'web' ? (e) => handlePointerDown(e, index) : undefined}
-                  onTouchStart={Platform.OS === 'web' ? (e) => handlePointerDown(e, index) : undefined}
+                  onPointerUp={Platform.OS === 'web' ? (e) => handleBoardPointerUp(e, index) : undefined}
+                  onTouchStart={Platform.OS !== 'web' ? (e) => handlePointerDown(e, index) : undefined}
                   onTouchMove={Platform.OS === 'web' ? handlePointerMove : undefined}
-                  onTouchEnd={Platform.OS === 'web' ? handlePointerUp : undefined}
                 >
                   {crateSet.has(index) ? (
-                    <View style={styles.crateTile}>
-                      <View style={styles.crateInset} />
-                      <View style={styles.crateHorizontal} />
-                      <View style={styles.crateVertical} />
-                    </View>
+                    <Image
+                      source={TARGET_ASSETS[(lvlCfg as any).targetType || 'crate']}
+                      style={{ width: tileSize * 2.10, height: tileSize * 2.10 }}
+                      resizeMode="contain"
+                    />
                   ) : item ? (
                     <Animated.View
                       style={[
@@ -1352,8 +1793,7 @@ export default function GameScreen() {
                     <Image
                       fadeDuration={0}
                       source={CANDY_ASSETS[board[draggedIndex] as keyof typeof CANDY_ASSETS]}
-                      style={candyImageSize(board[draggedIndex])}
-                      resizeMode="stretch"
+                      style={{ width: tileSize * 0.92, height: tileSize * 0.92 }} resizeMode="stretch"
                     />
                   )}
                 </View>
@@ -1389,8 +1829,7 @@ export default function GameScreen() {
                     <Image
                       fadeDuration={0}
                       source={CANDY_ASSETS[board[swapTargetIndex] as keyof typeof CANDY_ASSETS]}
-                      style={candyImageSize(board[swapTargetIndex])}
-                      resizeMode="stretch"
+                      style={{ width: tileSize * 0.92, height: tileSize * 0.92 }} resizeMode="stretch"
                     />
                   )}
                 </View>
@@ -1399,24 +1838,46 @@ export default function GameScreen() {
           </View>
         </View>
 
-        {/* Electric Lightning Screen Flash */}
-        {electricBombActive && (
-          <View pointerEvents="none" style={{
-            position: "absolute",
-            top: 0, left: 0, right: 0, bottom: 0,
-            backgroundColor: "rgba(0, 229, 255, 0.45)",
-            borderWidth: 6,
-            borderColor: "#FFF700",
-            zIndex: 99999,
-            justifyContent: "center",
-            alignItems: "center"
-          }}>
-            <Text style={{ fontSize: 48 }}>⚡⚡⚡</Text>
-            <Text style={{ color: "#FFF", fontSize: 22, fontWeight: "900", textShadowColor: "#000", textShadowRadius: 6 }}>ELECTRIC COLOR BLAST!</Text>
+        {/* Bottom Booster / Power-up Bar */}
+        {activeBooster && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              bottom: 112,
+              alignItems: 'center',
+              zIndex: 20,
+            }}
+          >
+            <View style={{
+              width: 52,
+              height: 52,
+              borderRadius: 26,
+              backgroundColor: '#FFF8E1',
+              borderWidth: 3,
+              borderColor: '#FFD700',
+              alignItems: 'center',
+              justifyContent: 'center',
+              elevation: 8,
+            }}>
+              {renderBoosterIcon(activeBooster, 28)}
+            </View>
+            <Text style={{
+              marginTop: 4,
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+              borderRadius: 10,
+              backgroundColor: 'rgba(20, 10, 40, 0.9)',
+              color: '#FFF',
+              fontSize: 10,
+              fontWeight: 'bold',
+            }}>
+              {activeBooster === 'hand'
+                ? handFirstIndex === null ? 'Select a candy' : 'Select an adjacent candy'
+                : `Tap a cell to use ${activeBooster === 'bomb' ? 'Bomb' : 'Hammer'}`}
+            </Text>
           </View>
         )}
-
-        {/* Bottom Booster / Power-up Bar */}
         <View style={{
           flexDirection: "row",
           justifyContent: "space-around",
@@ -1436,11 +1897,8 @@ export default function GameScreen() {
           {/* Booster 1: Hand */}
           <TouchableOpacity
             activeOpacity={0.7}
-            onPress={() => {
-              soundManager.playPop();
-              alert("🖐️ Hand Booster: Kisi bhi do candies ko swap karein!");
-            }}
-            style={{ alignItems: "center", justifyContent: "center" }}
+            onPress={() => selectBooster('hand')}
+            style={{ alignItems: "center", justifyContent: "center", opacity: boosterCounts.hand > 0 ? 1 : 0.45 }}
           >
             <View style={{
               width: 52,
@@ -1449,10 +1907,10 @@ export default function GameScreen() {
               backgroundColor: "#7B2CBF",
               justifyContent: "center",
               alignItems: "center",
-              borderWidth: 2,
-              borderColor: "#E0AAFF",
+              borderWidth: activeBooster === 'hand' ? 4 : 2,
+              borderColor: activeBooster === 'hand' ? '#FFD700' : '#E0AAFF',
             }}>
-              <Text style={{ fontSize: 26 }}>🖐️</Text>
+              {renderBoosterIcon('hand')}
               <View style={{
                 position: "absolute",
                 top: -4,
@@ -1464,7 +1922,7 @@ export default function GameScreen() {
                 borderWidth: 1,
                 borderColor: "#FFF"
               }}>
-                <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "bold" }}>3</Text>
+                <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "bold" }}>{boosterCounts.hand}</Text>
               </View>
             </View>
             <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "bold", marginTop: 4 }}>Hand</Text>
@@ -1473,8 +1931,8 @@ export default function GameScreen() {
           {/* Booster 2: Colour Bomb */}
           <TouchableOpacity
             activeOpacity={0.7}
-            onPress={activateColorBomb}
-            style={{ alignItems: "center", justifyContent: "center" }}
+            onPress={() => selectBooster('bomb')}
+            style={{ alignItems: "center", justifyContent: "center", opacity: boosterCounts.bomb > 0 ? 1 : 0.45 }}
           >
             <View style={{
               width: 56,
@@ -1483,10 +1941,10 @@ export default function GameScreen() {
               backgroundColor: "#D90429",
               justifyContent: "center",
               alignItems: "center",
-              borderWidth: 2.5,
-              borderColor: "#FFD166",
+              borderWidth: activeBooster === 'bomb' ? 4 : 2.5,
+              borderColor: activeBooster === 'bomb' ? '#FFF' : '#FFD166',
             }}>
-              <Text style={{ fontSize: 28 }}>💣</Text>
+              {renderBoosterIcon('bomb', 28)}
               <View style={{
                 position: "absolute",
                 top: -4,
@@ -1498,20 +1956,17 @@ export default function GameScreen() {
                 borderWidth: 1,
                 borderColor: "#000"
               }}>
-                <Text style={{ color: "#000", fontSize: 10, fontWeight: "bold" }}>2</Text>
+                <Text style={{ color: "#000", fontSize: 10, fontWeight: "bold" }}>{boosterCounts.bomb}</Text>
               </View>
             </View>
             <Text style={{ color: "#FFD166", fontSize: 11, fontWeight: "900", marginTop: 4 }}>Bomb</Text>
           </TouchableOpacity>
 
-          {/* Booster 3: Energy */}
+          {/* Booster 3: Hammer */}
           <TouchableOpacity
             activeOpacity={0.7}
-            onPress={() => {
-              try { soundManager.playPop?.(); } catch(e){}
-              alert("⚡ Energy Zap: Powerful line blast karein!");
-            }}
-            style={{ alignItems: "center", justifyContent: "center" }}
+            onPress={() => selectBooster('hammer')}
+            style={{ alignItems: "center", justifyContent: "center", opacity: boosterCounts.hammer > 0 ? 1 : 0.45 }}
           >
             <View style={{
               width: 52,
@@ -1520,10 +1975,10 @@ export default function GameScreen() {
               backgroundColor: "#0077B6",
               justifyContent: "center",
               alignItems: "center",
-              borderWidth: 2,
-              borderColor: "#90E0EF",
+              borderWidth: activeBooster === 'hammer' ? 4 : 2,
+              borderColor: activeBooster === 'hammer' ? '#FFD700' : '#90E0EF',
             }}>
-              <Text style={{ fontSize: 26 }}>⚡</Text>
+              {renderBoosterIcon('hammer')}
               <View style={{
                 position: "absolute",
                 top: -4,
@@ -1535,10 +1990,10 @@ export default function GameScreen() {
                 borderWidth: 1,
                 borderColor: "#FFF"
               }}>
-                <Text style={{ color: "#000", fontSize: 10, fontWeight: "bold" }}>5</Text>
+                <Text style={{ color: "#000", fontSize: 10, fontWeight: "bold" }}>{boosterCounts.hammer}</Text>
               </View>
             </View>
-            <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "bold", marginTop: 4 }}>Energy</Text>
+            <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "bold", marginTop: 4 }}>Hammer</Text>
           </TouchableOpacity>
         </View>
 
@@ -1565,6 +2020,9 @@ export default function GameScreen() {
                   const nextLvl = currentLevel < 11 ? currentLevel + 1 : 1;
                   setCurrentLevel(nextLvl);
                 }
+                activeBoosterRef.current = null;
+                setActiveBooster(null);
+                setHandFirstIndex(null);
                 setResult(null);
                 setScreen('home');
               }}
