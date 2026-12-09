@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   View,
   Text,
@@ -6,6 +7,7 @@ import {
   TouchableOpacity,
   Pressable,
   Animated,
+  Easing,
   PanResponder,
   StyleSheet,
   ScrollView,
@@ -22,6 +24,7 @@ const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 let ROWS = 9;
 let COLS = 7;
 const STARTING_MOVES = 20;
+const HIGHEST_UNLOCKED_LEVEL_KEY = 'candy-crunch-highest-unlocked-level';
 const tileSize = Math.floor((SCREEN_WIDTH - 32) / 7);
 const boardWidth = tileSize * 7;
 const boardHeight = tileSize * 9;
@@ -399,6 +402,8 @@ export default function GameScreen() {
   }
 }, [screen]);
   const [currentLevel, setCurrentLevel] = useState<number>(1);
+  const [highestUnlockedLevel, setHighestUnlockedLevel] = useState<number>(1);
+  const [levelProgressLoaded, setLevelProgressLoaded] = useState(false);
   const lvlCfg = GAME_LEVELS.find((level) => level.id === currentLevel) || GAME_LEVELS[0];
   const [activeModal, setActiveModal] = useState<string | null>(null);
   const [board, setBoard] = useState<string[]>([]);
@@ -445,6 +450,8 @@ export default function GameScreen() {
   >(() => {});
   const handleBoosterBoardTapRef = useRef<(index: number) => void>(() => {});
   const spinAnim = useRef(new Animated.Value(0)).current;
+  const currentLevelFloat = useRef(new Animated.Value(0)).current;
+  const currentLevelPulse = useRef(new Animated.Value(0)).current;
     useEffect(() => {
     Animated.loop(
       Animated.timing(spinAnim, {
@@ -454,6 +461,47 @@ export default function GameScreen() {
       })
     ).start();
   }, []);
+  useEffect(() => {
+    const floatAnimation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(currentLevelFloat, {
+          toValue: 1,
+          duration: 850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(currentLevelFloat, {
+          toValue: 0,
+          duration: 850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    const pulseAnimation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(currentLevelPulse, {
+          toValue: 1,
+          duration: 1000,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(currentLevelPulse, {
+          toValue: 0,
+          duration: 1000,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    floatAnimation.start();
+    pulseAnimation.start();
+
+    return () => {
+      floatAnimation.stop();
+      pulseAnimation.stop();
+    };
+  }, [currentLevelFloat, currentLevelPulse]);
 
   const spinInterpolate = spinAnim.interpolate({
     inputRange: [0, 1],
@@ -471,6 +519,47 @@ export default function GameScreen() {
   useEffect(() => {
     gameOverRef.current = gameOver;
   }, [gameOver]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const restoreLevelProgress = async () => {
+      try {
+        const savedLevel = await AsyncStorage.getItem(HIGHEST_UNLOCKED_LEVEL_KEY);
+        const parsedLevel = savedLevel === null ? 1 : Number(savedLevel);
+        const restoredLevel = Number.isInteger(parsedLevel)
+          ? Math.min(GAME_LEVELS.length, Math.max(1, parsedLevel))
+          : 1;
+        if (!cancelled) {
+          setHighestUnlockedLevel(restoredLevel);
+          setCurrentLevel(restoredLevel);
+        }
+      } catch (error) {
+        console.error('Failed to restore unlocked level progress:', error);
+      } finally {
+        if (!cancelled) setLevelProgressLoaded(true);
+      }
+    };
+
+    void restoreLevelProgress();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (result !== 'win') return;
+
+    const nextUnlockedLevel = Math.min(
+      GAME_LEVELS.length,
+      Math.max(highestUnlockedLevel, currentLevel + 1),
+    );
+    if (nextUnlockedLevel === highestUnlockedLevel) return;
+
+    setHighestUnlockedLevel(nextUnlockedLevel);
+    void AsyncStorage.setItem(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextUnlockedLevel)).catch((error) => {
+      console.error('Failed to save unlocked level progress:', error);
+    });
+  }, [currentLevel, highestUnlockedLevel, result]);
 
   const triggerBoardBurst = (indices: number[], isCrateBreak = false) => {
     soundManager.playPop();
@@ -556,7 +645,7 @@ export default function GameScreen() {
   };
 
   const nextLevel = () => {
-    const nextLvl = currentLevel < 11 ? currentLevel + 1 : 1;
+    const nextLvl = Math.min(currentLevel + 1, GAME_LEVELS.length);
     setCurrentLevel(nextLvl);
     setResult(null);
     setScreen('home');
@@ -564,6 +653,7 @@ export default function GameScreen() {
 
   const resetGame = (targetLvl?: number) => {
     const lvlNum = typeof targetLvl === "number" ? targetLvl : currentLevel;
+    if (!levelProgressLoaded || lvlNum > highestUnlockedLevel) return;
     setCurrentLevel(lvlNum);
     activeBoosterRef.current = null;
     setActiveBooster(null);
@@ -764,36 +854,116 @@ export default function GameScreen() {
 
     // Har slot ke liye drop distance track karne ka array
     const dropDistance = new Array(ROWS * COLS).fill(0);
+    const isEmptyCell = (item: string | undefined) => !item || item === 'empty';
 
-    // 2. Video style Column-wise Individual Slide Logic
-    for (let c = 0; c < COLS; c++) {
-      let emptySlotsBelow = 0;
+    while (true) {
+      for (let col = 0; col < COLS; col++) {
+        let segmentTop = 0;
+        while (segmentTop < ROWS) {
+          if (remainingCrates.has(segmentTop * COLS + col)) {
+            segmentTop++;
+            continue;
+          }
 
-      for (let r = ROWS - 1; r >= 0; r--) {
-        const idx = r * COLS + c;
+          let segmentBottom = segmentTop;
+          while (
+            segmentBottom + 1 < ROWS &&
+            !remainingCrates.has((segmentBottom + 1) * COLS + col)
+          ) {
+            segmentBottom++;
+          }
 
-        if (remainingCrates.has(idx)) {
-          emptySlotsBelow = 0; // Obstacle ke niche count reset
-          continue;
-        }
+          const candies: { item: string; sourceRow: number; priorDropDistance: number }[] = [];
+          for (let row = segmentBottom; row >= segmentTop; row--) {
+            const index = row * COLS + col;
+            if (!isEmptyCell(newBoard[index])) {
+              candies.push({
+                item: newBoard[index],
+                sourceRow: row,
+                priorDropDistance: dropDistance[index],
+              });
+            }
+            newBoard[index] = '';
+            dropDistance[index] = 0;
+          }
 
-        if (!newBoard[idx] || newBoard[idx] === '' || newBoard[idx] === 'empty') {
-          emptySlotsBelow++;
-        } else if (emptySlotsBelow > 0) {
-          // Candy ko actual drop distance assign karo
-          const targetIdx = (r + emptySlotsBelow) * COLS + c;
-          newBoard[targetIdx] = newBoard[idx];
-          newBoard[idx] = '';
-          dropDistance[targetIdx] = emptySlotsBelow;
+          candies.forEach((candy, offset) => {
+            const targetRow = segmentBottom - offset;
+            const targetIndex = targetRow * COLS + col;
+            newBoard[targetIndex] = candy.item;
+            dropDistance[targetIndex] = Math.max(
+              candy.priorDropDistance,
+              candy.sourceRow - targetRow,
+            );
+          });
+
+          segmentTop = segmentBottom + 1;
         }
       }
 
-      // Nayi aane wali candies ke liye spawn offset
-      for (let r = 0; r < emptySlotsBelow; r++) {
-        const targetIdx = r * COLS + c;
-        newBoard[targetIdx] = BASE_CANDIES[Math.floor(Math.random() * BASE_CANDIES.length)];
-        dropDistance[targetIdx] = emptySlotsBelow + 1; // Upar off-screen se girna
+      let movedDiagonally = false;
+      for (let row = 1; row < ROWS; row++) {
+        for (let col = 0; col < COLS; col++) {
+          const targetIndex = row * COLS + col;
+          const blockerAbove = targetIndex - COLS;
+          if (
+            remainingCrates.has(targetIndex) ||
+            !isEmptyCell(newBoard[targetIndex]) ||
+            !remainingCrates.has(blockerAbove)
+          ) {
+            continue;
+          }
+
+          const sourceColumns = col > 0 ? [col - 1, col + 1] : [col + 1];
+          for (const sourceCol of sourceColumns) {
+            if (sourceCol < 0 || sourceCol >= COLS) continue;
+            const sourceIndex = (row - 1) * COLS + sourceCol;
+            if (remainingCrates.has(sourceIndex) || isEmptyCell(newBoard[sourceIndex])) continue;
+
+            newBoard[targetIndex] = newBoard[sourceIndex];
+            newBoard[sourceIndex] = '';
+            dropDistance[targetIndex] = Math.max(dropDistance[sourceIndex] + 1, 1);
+            dropDistance[sourceIndex] = 0;
+            movedDiagonally = true;
+            break;
+          }
+        }
       }
+
+      if (movedDiagonally) continue;
+
+      // Refill from the top of each crate-bounded column segment.
+      for (let col = 0; col < COLS; col++) {
+        let segmentTop = 0;
+        while (segmentTop < ROWS) {
+          if (remainingCrates.has(segmentTop * COLS + col)) {
+            segmentTop++;
+            continue;
+          }
+
+          let segmentBottom = segmentTop;
+          while (
+            segmentBottom + 1 < ROWS &&
+            !remainingCrates.has((segmentBottom + 1) * COLS + col)
+          ) {
+            segmentBottom++;
+          }
+
+          for (let row = segmentTop; row <= segmentBottom; row++) {
+            const index = row * COLS + col;
+            if (!isEmptyCell(newBoard[index])) break;
+            newBoard[index] = BASE_CANDIES[Math.floor(Math.random() * BASE_CANDIES.length)];
+            dropDistance[index] = row - segmentTop + 1;
+          }
+
+          segmentTop = segmentBottom + 1;
+        }
+      }
+
+      const hasEmptyNonCrateCells = newBoard.some(
+        (item, index) => !remainingCrates.has(index) && isEmptyCell(item),
+      );
+      if (!hasEmptyNonCrateCells) break;
     }
 
     const updatedCrates = Array.from(remainingCrates);
@@ -1382,6 +1552,22 @@ export default function GameScreen() {
       </View>
     );
   };
+  const currentLevelTranslateY = currentLevelFloat.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -5],
+  });
+  const currentLevelScale = currentLevelPulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.07],
+  });
+  const currentLevelGlowOpacity = currentLevelPulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.08, 0.3],
+  });
+  const currentLevelGlowScale = currentLevelPulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.35],
+  });
    if (isLoading) {
     const barWidth = progressAnim.interpolate({
       inputRange: [0, 1],
@@ -1424,70 +1610,130 @@ export default function GameScreen() {
             <Image fadeDuration={0} source={currentMap.bg} style={{ width: MAP_W, height: MAP_H, position: 'absolute', top: 0, left: 0 }} resizeMode="stretch" />
             {currentMap.points.slice(0, 11).map((pt, idx) => {
               const spotSize = 42;
+              const levelId = idx + 1;
               const origLeft = pt.x * MAP_W - spotSize / 2;
               const origTop = pt.y * MAP_H - spotSize / 2;
+              const isUnlocked = levelProgressLoaded && levelId <= highestUnlockedLevel;
+              const isCurrentLevel = levelProgressLoaded && levelId === highestUnlockedLevel;
+              const markerStyle = {
+                position: 'relative' as const,
+                width: spotSize,
+                height: spotSize,
+                alignItems: 'center' as const,
+                justifyContent: 'center' as const,
+              };
+              const markerContent = (
+                <>
+                  {isCurrentLevel && (
+                    <Animated.View
+                      pointerEvents="none"
+                      style={{
+                        position: 'absolute',
+                        left: -4,
+                        top: -4,
+                        width: spotSize + 8,
+                        height: spotSize + 8,
+                        borderRadius: (spotSize + 8) / 2,
+                        backgroundColor: '#FFD700',
+                        opacity: currentLevelGlowOpacity,
+                        transform: [{ scale: currentLevelGlowScale }],
+                      }}
+                    />
+                  )}
+                  <Image
+                    fadeDuration={0}
+                    source={require('../assets/images/level_button_active.png')}
+                    style={{ width: 34, height: 34 }}
+                    resizeMode="contain"
+                  />
+                  <Text style={{ position: 'absolute', color: '#FFF', fontWeight: '900', fontSize: 13, textShadowColor: 'rgba(0,0,0,0.7)', textShadowOffset: { width: 1, height: 1 }, textShadowRadius: 2, marginTop: -2 }}>
+                    {levelId}
+                  </Text>
+                  {isCurrentLevel && (
+                    <View
+                      pointerEvents="none"
+                      style={{
+                        position: 'absolute',
+                        top: -42,
+                        alignItems: 'center',
+                        zIndex: 20,
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 19,
+                          backgroundColor: '#FF4F8B',
+                          borderWidth: 3,
+                          borderColor: '#FFD700',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          elevation: 6,
+                        }}
+                      >
+                        <Text style={{ fontSize: 18 }}>👑</Text>
+                      </View>
+                      <View
+                        style={{
+                          width: 0,
+                          height: 0,
+                          borderLeftWidth: 6,
+                          borderRightWidth: 6,
+                          borderTopWidth: 8,
+                          borderLeftColor: 'transparent',
+                          borderRightColor: 'transparent',
+                          borderTopColor: '#FFD700',
+                          marginTop: -1,
+                        }}
+                      />
+                    </View>
+                  )}
+                </>
+              );
 
               return (
                 <TouchableOpacity
-                  key={`lvl_${idx + 1}`}
-                  activeOpacity={0.8}
-                  style={{ position: 'absolute', left: origLeft, top: origTop, width: spotSize, height: spotSize, justifyContent: 'center', alignItems: 'center', zIndex: 10 }}
+                  key={`lvl_${levelId}`}
+                  disabled={!isUnlocked}
+                  activeOpacity={isUnlocked ? 0.8 : 1}
+                  style={{
+                    position: 'absolute',
+                    left: origLeft,
+                    top: origTop,
+                    width: spotSize,
+                    height: spotSize,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                    zIndex: isCurrentLevel ? 20 : 10,
+                    opacity: isUnlocked ? 1 : 0.45,
+                  }}
                   onPress={() => {
-                    resetGame(idx + 1);
+                    if (!isUnlocked) return;
+                    resetGame(levelId);
                     setTimeout(() => {
                       soundManager.stopBGM();
                     }, 500);
                     setScreen('game');
                   }}
                 >
-                  <Image fadeDuration={0}
-                    source={require('../assets/images/level_button_active.png')}
-                    style={{ width: 34, height: 34 }}
-                    resizeMode="contain"
-                  />
-                  <Text style={{ position: 'absolute', color: '#FFF', fontWeight: '900', fontSize: 13, textShadowColor: 'rgba(0,0,0,0.7)', textShadowOffset: { width: 1, height: 1 }, textShadowRadius: 2, marginTop: -2 }}>
-                    {idx + 1}
-                  </Text>
-                  {idx + 1 === currentLevel && (
-  <View
-    pointerEvents="none"
-    style={{
-      position: 'absolute',
-      top: -42,
-      alignItems: 'center',
-      zIndex: 20,
-    }}
-  >
-    <View
-      style={{
-        width: 38,
-        height: 38,
-        borderRadius: 19,
-        backgroundColor: '#FF4F8B',
-        borderWidth: 3,
-        borderColor: '#FFD700',
-        alignItems: 'center',
-        justifyContent: 'center',
-        elevation: 6,
-      }}
-    >
-      <Text style={{ fontSize: 18 }}>👑</Text>
-    </View>
-    <View
-      style={{
-        width: 0,
-        height: 0,
-        borderLeftWidth: 6,
-        borderRightWidth: 6,
-        borderTopWidth: 8,
-        borderLeftColor: 'transparent',
-        borderRightColor: 'transparent',
-        borderTopColor: '#FFD700',
-        marginTop: -1,
-      }}
-    />
-  </View>
-)}
+                  {isCurrentLevel ? (
+                    <Animated.View
+                      style={[
+                        markerStyle,
+                        {
+                          transform: [
+                            { translateY: currentLevelTranslateY },
+                            { scale: currentLevelScale },
+                          ],
+                        },
+                      ]}
+                    >
+                      {markerContent}
+                    </Animated.View>
+                  ) : (
+                    <View style={markerStyle}>{markerContent}</View>
+                  )}
                 </TouchableOpacity>
               );
             })}
@@ -2017,7 +2263,10 @@ export default function GameScreen() {
             <Pressable
               onPress={() => {
                 if (result === 'win') {
-                  const nextLvl = currentLevel < 11 ? currentLevel + 1 : 1;
+                  const nextLvl = Math.min(
+                    GAME_LEVELS.length,
+                    Math.max(highestUnlockedLevel, currentLevel + 1),
+                  );
                   setCurrentLevel(nextLvl);
                 }
                 activeBoosterRef.current = null;
