@@ -29,6 +29,7 @@ let COLS = 7;
 const STARTING_MOVES = 20;
 const HIGHEST_UNLOCKED_LEVEL_KEY = 'candy-crunch-highest-unlocked-level';
 const PROFILE_PHOTO_STORAGE_KEY = 'candy-crunch-profile-photo';
+const CANDY_SHATTER_DURATION_MS = 520;
 const tileSize = Math.floor(Math.min(70, (SCREEN_WIDTH - 108) / 7));
 const boardWidth = tileSize * 7;
 const boardHeight = tileSize * 9;
@@ -62,6 +63,16 @@ const CANDY_PARTICLE_COLORS: { [key: string]: string } = {
   star: '#FFEA00',
   purple_gold: '#D500F9',
   bomb: '#FFFFFF',
+};
+
+const darkenHexColor = (color: string) => {
+  const hex = color.slice(1);
+  const channels = [0, 2, 4].map((offset) =>
+    Math.round(parseInt(hex.slice(offset, offset + 2), 16) * 0.52)
+      .toString(16)
+      .padStart(2, '0'),
+  );
+  return `#${channels.join('')}`;
 };
 
 const MAP_CONFIGS = [
@@ -386,6 +397,25 @@ type ColorBombFireball = {
   angle: number;
 };
 
+type CandyShatterChunk = {
+  id: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  gravity: number;
+  rot: number;
+  rotationSpeed: number;
+  width: number;
+  height: number;
+  color: string;
+  edgeColor: string;
+  alpha: number;
+  age: number;
+  skew: number;
+  cornerRadii: [number, number, number, number];
+};
+
 type BoosterType = 'hand' | 'bomb' | 'hammer';
 type BoosterCounts = Record<BoosterType, number>;
 type TargetFlight = {
@@ -425,6 +455,7 @@ export default function GameScreen() {
   const [activeModal, setActiveModal] = useState<string | null>(null);
   const [board, setBoard] = useState<string[]>([]);
   const [shards, setShards] = useState<any[]>([]);
+  const [candyShatterChunks, setCandyShatterChunks] = useState<CandyShatterChunk[]>([]);
   const [burstDots, setBurstDots] = useState<any[]>([]);
   const [moves, setMoves] = useState<number>(STARTING_MOVES);
   const [crateCells, setCrateCells] = useState<number[]>([]);
@@ -447,6 +478,7 @@ export default function GameScreen() {
   const [spinningBombIndex, setSpinningBombIndex] = useState<number | null>(null);
   const bombSpinAnim = useRef(new Animated.Value(0)).current;
   const [matchedIndicesState, setMatchedIndicesState] = useState<number[]>([]);
+  const [shatteringIndices, setShatteringIndices] = useState<number[]>([]);
 
   const columnDropAnims = useRef(
     Array.from({ length: 12 }, () => new Animated.Value(0))
@@ -662,6 +694,55 @@ export default function GameScreen() {
       setBurstDots([]);
     }, 180);
   };
+
+  const triggerCandyShatter = (indices: number[], sourceBoard: string[]) => {
+    const newChunks: CandyShatterChunk[] = [];
+    const now = Date.now();
+
+    indices.forEach((index) => {
+      const col = index % COLS;
+      const row = Math.floor(index / COLS);
+      const centerX = col * tileSize + tileSize / 2;
+      const centerY = row * tileSize + tileSize / 2;
+      const itemKey = String(sourceBoard[index] ?? '');
+      const color = CANDY_PARTICLE_COLORS[itemKey] || '#FF1744';
+      const count = 6 + Math.floor(Math.random() * 3);
+
+      for (let chunkIndex = 0; chunkIndex < count; chunkIndex++) {
+        const angle = (Math.PI * 2 * chunkIndex) / count + (Math.random() - 0.5) * 0.35;
+        const speed = tileSize * (0.04 + Math.random() * 0.025);
+        const width = tileSize * (0.25 + Math.random() * 0.1);
+        const height = tileSize * (0.25 + Math.random() * 0.1);
+
+        newChunks.push({
+          id: `candy-shatter-${now}-${index}-${chunkIndex}`,
+          x: centerX,
+          y: centerY,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - tileSize * 0.05,
+          gravity: tileSize * 0.006,
+          rot: Math.random() * 360,
+          rotationSpeed: (Math.random() < 0.5 ? -1 : 1) * (9 + Math.random() * 12),
+          width,
+          height,
+          color,
+          edgeColor: darkenHexColor(color),
+          alpha: 1,
+          age: 0,
+          skew: (Math.random() - 0.5) * 28,
+          cornerRadii: [
+            Math.random() * Math.min(width, height) * 0.28,
+            Math.random() * Math.min(width, height) * 0.28,
+            Math.random() * Math.min(width, height) * 0.28,
+            Math.random() * Math.min(width, height) * 0.28,
+          ],
+        });
+      }
+    });
+
+    setCandyShatterChunks((previous) => [...previous, ...newChunks]);
+  };
+
   useEffect(() => {
     if (shards.length === 0) return;
     const interval = setInterval(() => {
@@ -681,6 +762,29 @@ export default function GameScreen() {
     }, 16);
     return () => clearInterval(interval);
   }, [shards.length]);
+
+  useEffect(() => {
+    if (candyShatterChunks.length === 0) return;
+    const interval = setInterval(() => {
+      setCandyShatterChunks((previous) =>
+        previous
+          .map((chunk) => {
+            const age = chunk.age + 16;
+            return {
+              ...chunk,
+              x: chunk.x + chunk.vx,
+              y: chunk.y + chunk.vy,
+              vy: chunk.vy + chunk.gravity,
+              rot: chunk.rot + chunk.rotationSpeed,
+              age,
+              alpha: Math.max(0, 1 - age / CANDY_SHATTER_DURATION_MS),
+            };
+          })
+          .filter((chunk) => chunk.age < CANDY_SHATTER_DURATION_MS),
+      );
+    }, 16);
+    return () => clearInterval(interval);
+  }, [candyShatterChunks.length]);
 
   const triggerFlyToTarget = (indices: number[]) => {
     const root = gameRootRef.current;
@@ -860,7 +964,9 @@ export default function GameScreen() {
     touchStartRef.current = null;
     setResult(null);
     setMatchedIndicesState([]);
+    setShatteringIndices([]);
     setShards([]);
+    setCandyShatterChunks([]);
     setBurstDots([]);
   };
   const getIndicesMatchesWithSpecials = (
@@ -953,19 +1059,27 @@ export default function GameScreen() {
   directCrateHits: number[] = [],
   suppressAdjacentCrateHits = false,
   skipMatchedBurst = false,
+  shatterMatchedCandies = false,
 ) => {
   isAnimatingRef.current = true;
   soundManager.playPop();
   setMatchedIndicesState(matchedIndices);
 
   if (matchedIndices.length > 0) {
-    if (!skipMatchedBurst) triggerBoardBurst(matchedIndices, false);
+    if (shatterMatchedCandies) {
+      setShatteringIndices(matchedIndices);
+      triggerCandyShatter(matchedIndices, currentBoard);
+    } else {
+      setShatteringIndices([]);
+      if (!skipMatchedBurst) triggerBoardBurst(matchedIndices, false);
+    }
     addScore(matchedIndices.length * 60);
   }
 
   // 1. Pop & particle decay ke liye short snappy timing (220ms video timing)
   setTimeout(() => {
     setMatchedIndicesState([]);
+    if (shatterMatchedCandies) setShatteringIndices([]);
     soundManager.playPop();
 
     const newBoard = [...currentBoard];
@@ -1166,6 +1280,10 @@ export default function GameScreen() {
           nextCheck.matched,
           movesRef.current,
           nextCheck.specialCreations,
+          [],
+          false,
+          false,
+          true,
         );
       } else {
         isAnimatingRef.current = false;
@@ -1256,7 +1374,16 @@ export default function GameScreen() {
         [firstIndex, secondIndex],
       );
       if (matched.length > 0) {
-        applyGravityAndFill(swappedBoard, matched, movesRef.current, specialCreations);
+        applyGravityAndFill(
+          swappedBoard,
+          matched,
+          movesRef.current,
+          specialCreations,
+          [],
+          false,
+          false,
+          true,
+        );
       } else {
         isAnimatingRef.current = false;
       }
@@ -1618,7 +1745,16 @@ export default function GameScreen() {
         const remainingMoves = movesRef.current - 1;
         boardRef.current = swapped;
         setBoard(swapped);
-        applyGravityAndFill(swapped, matched, remainingMoves, specialCreations);
+        applyGravityAndFill(
+          swapped,
+          matched,
+          remainingMoves,
+          specialCreations,
+          [],
+          false,
+          false,
+          true,
+        );
       }
     });
   };
@@ -2293,6 +2429,47 @@ export default function GameScreen() {
               />
             ))}
 
+            {candyShatterChunks.map((chunk) => (
+              <View
+                key={chunk.id}
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  left: chunk.x - chunk.width / 2,
+                  top: chunk.y - chunk.height / 2,
+                  width: chunk.width,
+                  height: chunk.height,
+                  borderTopLeftRadius: chunk.cornerRadii[0],
+                  borderTopRightRadius: chunk.cornerRadii[1],
+                  borderBottomRightRadius: chunk.cornerRadii[2],
+                  borderBottomLeftRadius: chunk.cornerRadii[3],
+                  borderWidth: Math.max(1, tileSize * 0.035),
+                  borderColor: chunk.edgeColor,
+                  backgroundColor: chunk.color,
+                  opacity: chunk.alpha,
+                  shadowColor: chunk.edgeColor,
+                  shadowOpacity: 0.65,
+                  shadowRadius: 2,
+                  elevation: 3,
+                  transform: [{ rotate: `${chunk.rot}deg` }, { skewX: `${chunk.skew}deg` }],
+                  zIndex: 1000000,
+                }}
+              >
+                <View
+                  style={{
+                    position: 'absolute',
+                    left: chunk.width * 0.12,
+                    top: chunk.height * 0.12,
+                    width: chunk.width * 0.48,
+                    height: Math.max(2, chunk.height * 0.2),
+                    borderRadius: chunk.height * 0.1,
+                    backgroundColor: 'rgba(255,255,255,0.72)',
+                    transform: [{ rotate: '-28deg' }],
+                  }}
+                />
+              </View>
+            ))}
+
              {/* Burst Flash Confetti */}
         {burstDots.map((d) => (
           <View
@@ -2317,6 +2494,7 @@ export default function GameScreen() {
 
             {board.map((item, index) => {
               const isMatchedNow = matchedIndicesState.includes(index);
+              const isShatteringNow = isMatchedNow && shatteringIndices.includes(index);
               
               return (
                 <View
@@ -2344,12 +2522,12 @@ export default function GameScreen() {
                       style={{ width: tileSize * 2.10, height: tileSize * 2.10 }}
                       resizeMode="contain"
                     />
-                  ) : item ? (
+                  ) : item && !isShatteringNow ? (
                     <Animated.View
                       style={[
                         styles.candyClip,
                         { width: tileSize, height: tileSize },
-                        isMatchedNow && {
+                        isMatchedNow && !isShatteringNow && {
                           transform: [{ scale: 1.28 }],
                           opacity: 0.25,
                         },
