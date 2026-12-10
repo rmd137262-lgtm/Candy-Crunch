@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImageManipulator from 'expo-image-manipulator';
+import * as ImagePicker from 'expo-image-picker';
 import {
   View,
   Text,
@@ -17,6 +19,7 @@ import {
   Dimensions,
   Platform,
   ImageBackground,
+  Share,
 } from 'react-native';
 import { Audio } from 'expo-av';
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -25,7 +28,8 @@ let ROWS = 9;
 let COLS = 7;
 const STARTING_MOVES = 20;
 const HIGHEST_UNLOCKED_LEVEL_KEY = 'candy-crunch-highest-unlocked-level';
-const tileSize = Math.floor((SCREEN_WIDTH - 32) / 7);
+const PROFILE_PHOTO_STORAGE_KEY = 'candy-crunch-profile-photo';
+const tileSize = Math.floor(Math.min(70, (SCREEN_WIDTH - 108) / 7));
 const boardWidth = tileSize * 7;
 const boardHeight = tileSize * 9;
 
@@ -381,6 +385,16 @@ interface LaserLine {
 
 type BoosterType = 'hand' | 'bomb' | 'hammer';
 type BoosterCounts = Record<BoosterType, number>;
+type TargetFlight = {
+  id: string;
+  progress: Animated.Value;
+  generation: number;
+  source: any;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+};
 
 export default function GameScreen() {
   const [isLoading, setIsLoading] = useState(true);
@@ -392,7 +406,7 @@ export default function GameScreen() {
       duration: 2500,
       useNativeDriver: false,
     }).start(() => setIsLoading(false));
-  }, []);
+  }, [progressAnim]);
   const [screen, setScreen] = useState<'home' | 'game'>('home');
   useEffect(() => {
   if (screen === 'home') {
@@ -411,6 +425,10 @@ export default function GameScreen() {
   const [burstDots, setBurstDots] = useState<any[]>([]);
   const [moves, setMoves] = useState<number>(STARTING_MOVES);
   const [crateCells, setCrateCells] = useState<number[]>([]);
+  const [targetCount, setTargetCount] = useState(0);
+  const [score, setScore] = useState(0);
+  const [profilePhotoUri, setProfilePhotoUri] = useState<string | null>(null);
+  const [targetFlights, setTargetFlights] = useState<TargetFlight[]>([]);
   const [boosterCounts, setBoosterCounts] = useState<BoosterCounts>({
     hand: 3,
     bomb: 2,
@@ -452,6 +470,12 @@ export default function GameScreen() {
   const spinAnim = useRef(new Animated.Value(0)).current;
   const currentLevelFloat = useRef(new Animated.Value(0)).current;
   const currentLevelPulse = useRef(new Animated.Value(0)).current;
+  const targetPulse = useRef(new Animated.Value(1)).current;
+  const scorePulse = useRef(new Animated.Value(1)).current;
+  const targetFlightGeneration = useRef(0);
+  const gameRootRef = useRef<View>(null);
+  const boardContainerRef = useRef<View>(null);
+  const targetBadgeRef = useRef<View>(null);
     useEffect(() => {
     Animated.loop(
       Animated.timing(spinAnim, {
@@ -460,7 +484,7 @@ export default function GameScreen() {
         useNativeDriver: true,
       })
     ).start();
-  }, []);
+  }, [spinAnim]);
   useEffect(() => {
     const floatAnimation = Animated.loop(
       Animated.sequence([
@@ -541,6 +565,21 @@ export default function GameScreen() {
     };
 
     void restoreLevelProgress();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    AsyncStorage.getItem(PROFILE_PHOTO_STORAGE_KEY)
+      .then((savedPhoto) => {
+        if (!cancelled && savedPhoto) setProfilePhotoUri(savedPhoto);
+      })
+      .catch((error) => {
+        console.error('Failed to restore profile photo:', error);
+      });
+
     return () => {
       cancelled = true;
     };
@@ -640,20 +679,127 @@ export default function GameScreen() {
     return () => clearInterval(interval);
   }, [shards.length]);
 
+  const triggerFlyToTarget = (indices: number[]) => {
+    const root = gameRootRef.current;
+    const boardView = boardContainerRef.current;
+    const targetView = targetBadgeRef.current;
+    const generation = targetFlightGeneration.current;
+    const targetAsset = TARGET_ASSETS[(lvlCfg as any).targetType || 'crate'];
+    const fallbackToCountOnly = () => {
+      setTimeout(() => {
+        if (generation === targetFlightGeneration.current) {
+          setTargetCount((count) => Math.max(0, count - indices.length));
+        }
+      }, 650);
+    };
+
+    if (!root || !boardView || !targetView) {
+      fallbackToCountOnly();
+      return;
+    }
+
+    root.measureInWindow((rootX, rootY) => {
+      boardView.measureInWindow((boardX, boardY) => {
+        targetView.measureInWindow((targetX, targetY, targetWidth, targetHeight) => {
+          const targetCenterX = targetX - rootX + targetWidth / 2;
+          const targetCenterY = targetY - rootY + targetHeight / 2;
+
+          indices.forEach((index, flightIndex) => {
+            const startX = boardX - rootX + 6 + (index % COLS) * tileSize + tileSize / 2;
+            const startY =
+              boardY - rootY + 6 + Math.floor(index / COLS) * tileSize + tileSize / 2;
+            const progress = new Animated.Value(0);
+            const id = `target-flight-${generation}-${Date.now()}-${index}-${flightIndex}`;
+
+            setTargetFlights((flights) => [
+              ...flights,
+              {
+                id,
+                progress,
+                generation,
+                source: targetAsset,
+                startX,
+                startY,
+                targetX: targetCenterX,
+                targetY: targetCenterY,
+              },
+            ]);
+            Animated.timing(progress, {
+              toValue: 1,
+              duration: 650,
+              easing: Easing.inOut(Easing.cubic),
+              useNativeDriver: true,
+            }).start(({ finished }) => {
+              if (!finished || generation !== targetFlightGeneration.current) return;
+              setTargetFlights((flights) => flights.filter((flight) => flight.id !== id));
+              setTargetCount((count) => Math.max(0, count - 1));
+              Animated.sequence([
+                Animated.spring(targetPulse, {
+                  toValue: 1.15,
+                  speed: 30,
+                  bounciness: 8,
+                  useNativeDriver: true,
+                }),
+                Animated.spring(targetPulse, {
+                  toValue: 1,
+                  speed: 24,
+                  bounciness: 5,
+                  useNativeDriver: true,
+                }),
+              ]).start();
+            });
+          });
+
+        });
+      });
+    });
+  };
+
+  const addScore = (points: number) => {
+    if (points <= 0) return;
+    setScore((currentScore) => currentScore + points);
+    Animated.sequence([
+      Animated.spring(scorePulse, {
+        toValue: 1.12,
+        speed: 30,
+        bounciness: 7,
+        useNativeDriver: true,
+      }),
+      Animated.spring(scorePulse, {
+        toValue: 1,
+        speed: 24,
+        bounciness: 4,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
   const makeCrates = (lvlCfg: any) => {
     return [...lvlCfg.crates];
   };
 
   const nextLevel = () => {
     const nextLvl = Math.min(currentLevel + 1, GAME_LEVELS.length);
-    setCurrentLevel(nextLvl);
-    setResult(null);
-    setScreen('home');
+    if (nextLvl === currentLevel) {
+      setScreen('home');
+      return;
+    }
+
+    if (nextLvl > highestUnlockedLevel) {
+      setHighestUnlockedLevel(nextLvl);
+      void AsyncStorage.setItem(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextLvl)).catch((error) => {
+        console.error('Failed to save unlocked level progress:', error);
+      });
+    }
+    resetGame(nextLvl, true);
+    setScreen('game');
   };
 
-  const resetGame = (targetLvl?: number) => {
+  const resetGame = (targetLvl?: number, allowNewlyUnlockedLevel = false) => {
     const lvlNum = typeof targetLvl === "number" ? targetLvl : currentLevel;
-    if (!levelProgressLoaded || lvlNum > highestUnlockedLevel) return;
+    const justUnlockedNextLevel =
+      allowNewlyUnlockedLevel && result === 'win' && lvlNum === currentLevel + 1;
+    if (!levelProgressLoaded || (lvlNum > highestUnlockedLevel && !justUnlockedNextLevel)) return;
     setCurrentLevel(lvlNum);
     activeBoosterRef.current = null;
     setActiveBooster(null);
@@ -664,6 +810,12 @@ export default function GameScreen() {
     setMoves(lvlCfg.moves);
     setResult(null);
     const startingCrates = makeCrates(lvlCfg);
+    targetFlightGeneration.current += 1;
+    setTargetFlights([]);
+    setTargetCount(startingCrates.length);
+    setScore(0);
+    targetPulse.setValue(1);
+    scorePulse.setValue(1);
     const crateSet = new Set(startingCrates);
     const newBoard: string[] = [];
 
@@ -804,6 +956,7 @@ export default function GameScreen() {
 
   if (matchedIndices.length > 0) {
     triggerBoardBurst(matchedIndices, false);
+    addScore(matchedIndices.length * 60);
   }
 
   // 1. Pop & particle decay ke liye short snappy timing (220ms video timing)
@@ -844,8 +997,8 @@ export default function GameScreen() {
     // Target collection trigger (Agar aapne target flight function banaya hai)
     if (brokenCrateList.length > 0) {
       triggerBoardBurst(brokenCrateList, true);
-      // Agar flying animation implement karni ho:
-      // brokenCrateList.forEach(crateIdx => triggerFlyToTarget(crateIdx));
+      triggerFlyToTarget(brokenCrateList);
+      addScore(brokenCrateList.length * 60);
     }
 
     specialCreations.forEach((special) => {
@@ -1568,6 +1721,91 @@ export default function GameScreen() {
     inputRange: [0, 1],
     outputRange: [1, 1.35],
   });
+
+  const handleReferApp = async () => {
+    const referralMessage =
+      'Play Candy Crunch with me! Get the game on Google Play: https://play.google.com/store/apps/details?id=com.rashiddigitalstudio.candycrunch';
+
+    try {
+      if (
+        Platform.OS === 'web' &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share !== 'function'
+      ) {
+        if (!navigator.clipboard?.writeText) {
+          throw new Error('Sharing and clipboard are unavailable in this browser.');
+        }
+        await navigator.clipboard.writeText(referralMessage);
+        alert('Referral link copied. Share it with your friends!');
+        return;
+      }
+
+      await Share.share({ message: referralMessage, title: 'Play Candy Crunch' });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      console.error('Failed to share Candy Crunch referral:', error);
+      alert('Could not share the referral link. Please try again.');
+    }
+  };
+
+  const handleChooseProfilePhoto = async () => {
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        alert('Allow photo library access to choose a profile picture.');
+        return;
+      }
+
+      const selection = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+      });
+      if (selection.canceled) return;
+
+      const selectedPhoto = selection.assets[0];
+      if (!selectedPhoto) {
+        throw new Error('The image picker returned no selected photo.');
+      }
+      const cropSize = Math.min(selectedPhoto.width, selectedPhoto.height);
+      if (!Number.isFinite(cropSize) || cropSize <= 0) {
+        throw new Error('The selected photo has invalid dimensions.');
+      }
+
+      const processedPhoto = await ImageManipulator.manipulateAsync(
+        selectedPhoto.uri,
+        [
+          {
+            crop: {
+              originX: Math.floor((selectedPhoto.width - cropSize) / 2),
+              originY: Math.floor((selectedPhoto.height - cropSize) / 2),
+              width: cropSize,
+              height: cropSize,
+            },
+          },
+          { resize: { width: 256, height: 256 } },
+        ],
+        { compress: 0.8, format: ImageManipulator.SaveFormat.JPEG, base64: true },
+      );
+      if (!processedPhoto.base64) {
+        throw new Error('Could not encode the selected profile photo.');
+      }
+
+      const photoUri = `data:image/jpeg;base64,${processedPhoto.base64}`;
+      setProfilePhotoUri(photoUri);
+      try {
+        await AsyncStorage.setItem(PROFILE_PHOTO_STORAGE_KEY, photoUri);
+      } catch (error) {
+        console.error('Failed to save profile photo:', error);
+        alert('Photo selected, but it could not be saved for next time.');
+      }
+    } catch (error) {
+      console.error('Failed to choose profile photo:', error);
+      alert('Could not open or process that photo. Please try another one.');
+    }
+  };
+
    if (isLoading) {
     const barWidth = progressAnim.interpolate({
       inputRange: [0, 1],
@@ -1595,9 +1833,14 @@ export default function GameScreen() {
 
         {/* Top Header */}
         <View style={{ position: 'absolute', top: 25, left: 14, right: 14, zIndex: 9999, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <View style={{ backgroundColor: 'rgba(0,0,0,0.65)', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, borderWidth: 1.5, borderColor: '#FF85A1' }}>
-            <Text style={{ color: '#FFF', fontWeight: 'bold', fontSize: 13 }}>🗺️ {currentMap.name}</Text>
-          </View>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Refer Candy Crunch to a friend"
+            onPress={() => { void handleReferApp(); }}
+            style={{ backgroundColor: 'rgba(0,0,0,0.65)', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, borderWidth: 1.5, borderColor: '#FF85A1' }}
+          >
+            <Text style={{ color: '#FFF', fontWeight: 'bold', fontSize: 13 }}>📤 Refer</Text>
+          </TouchableOpacity>
           <View style={{ flexDirection: 'row', backgroundColor: 'rgba(0,0,0,0.75)', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 20, borderWidth: 1.5, borderColor: '#FFBE0B', gap: 12 }}>
             <Text style={{ color: '#FFF', fontWeight: 'bold', fontSize: 13 }}>❤️ 5</Text>
             <Text style={{ color: '#FFF', fontWeight: 'bold', fontSize: 13 }}>🪙 150</Text>
@@ -1799,10 +2042,10 @@ export default function GameScreen() {
         <Modal visible={activeModal === 'earn'} transparent animationType="fade">
           <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
             <View style={{ width: '100%', maxWidth: 320, backgroundColor: '#2B1A3D', borderRadius: 24, padding: 20, alignItems: 'center', borderWidth: 2, borderColor: '#FFB703' }}>
-              <Text style={{ color: '#FFBE0B', fontSize: 18, fontWeight: 'bold', marginBottom: 12 }}>🎬 Watch Ad & Earn</Text>
-              <Text style={{ color: '#DDD', fontSize: 13, textAlign: 'center', marginBottom: 16 }}>Watch a short video ad to claim 50 free coins!</Text>
-              <TouchableOpacity style={{ backgroundColor: '#06D6A0', paddingVertical: 10, paddingHorizontal: 20, borderRadius: 12 }} onPress={() => { setActiveModal(null); alert('🎉 +50 Coins Added!'); }}>
-                <Text style={{ color: '#000', fontWeight: 'bold' }}>▶ Watch Video Ad</Text>
+              <Text style={{ color: '#FFBE0B', fontSize: 18, fontWeight: 'bold', marginBottom: 12 }}>🎬 Rewarded Ads Unavailable</Text>
+              <Text style={{ color: '#DDD', fontSize: 13, textAlign: 'center', marginBottom: 16 }}>Rewarded video ads are not available in this build.</Text>
+              <TouchableOpacity style={{ backgroundColor: '#06D6A0', paddingVertical: 10, paddingHorizontal: 20, borderRadius: 12 }} onPress={() => alert('Rewarded ads are not configured yet. No coins were added.')}>
+                <Text style={{ color: '#000', fontWeight: 'bold' }}>Check Ad Availability</Text>
               </TouchableOpacity>
               <TouchableOpacity style={{ marginTop: 14 }} onPress={() => setActiveModal(null)}>
                 <Text style={{ color: '#AAA' }}>Close</Text>
@@ -1814,24 +2057,34 @@ export default function GameScreen() {
     );
   }
     return (
-    <SafeAreaView style={styles.gameContainer}>
+    <SafeAreaView ref={gameRootRef} style={styles.gameContainer}>
+      <StatusBar barStyle="light-content" translucent={false} backgroundColor="#E96F9C" />
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <ImageBackground
+          source={require('../assets/images/map_bg_3.png')}
+          resizeMode="stretch"
+          style={StyleSheet.absoluteFillObject}
+        />
+      </View>
       <View style={styles.kitchenHeader}>
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          {Array.from({ length: 18 }, (_, index) => (
+            <View
+              key={`hud-stripe-${index}`}
+              style={{
+                position: 'absolute',
+                left: index * 24 - 18,
+                top: -18,
+                width: 12,
+                height: 110,
+                backgroundColor: index % 2 === 0 ? '#FFF8FB' : '#FFB7D0',
+                opacity: 0.72,
+                transform: [{ rotate: '24deg' }],
+              }}
+            />
+          ))}
+        </View>
         <View style={styles.topTableBar}>
-          <View style={styles.moveTag}>
-            <Text style={styles.moveLabel}>MOVE</Text>
-            <Text style={styles.moveCount}>{moves}</Text>
-          </View>
-
-          <View style={styles.targetPlate}>
-            <View style={styles.targetCrateIcon}>
-              <View style={styles.targetCrateInset} />
-              <View style={styles.targetCrateCross} />
-            </View>
-            <View style={styles.numberBadge}>
-              <Text style={styles.targetBadgeText}>{crateCells.length}</Text>
-            </View>
-          </View>
-
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Return to home screen"
@@ -1842,21 +2095,92 @@ export default function GameScreen() {
               setHandFirstIndex(null);
               setScreen("home");
             }}
-            style={[styles.homeButton, { backgroundColor: "#FF3366", borderColor: "#FFF", borderWidth: 1.5, flexDirection: "row", alignItems: "center", justifyContent: "center", paddingHorizontal: 12, minWidth: 70, height: 38, borderRadius: 19 }]}
+            style={styles.hudSideButton}
           >
-            <Text style={{ color: "#FFF", fontSize: 16, fontWeight: "900", marginRight: 4 }}>◀</Text>
-            <Text style={{ color: "#FFF", fontSize: 13, fontWeight: "bold" }}>Back</Text>
+            <View style={styles.hudRoundIcon}>
+              <Text style={styles.hudSideIcon}>‹</Text>
+            </View>
+            <Text style={styles.hudSideLabel}>Back</Text>
           </Pressable>
+
+          <Animated.View
+            ref={targetBadgeRef}
+            style={[styles.hudPill, styles.targetHudPill, { transform: [{ scale: targetPulse }] }]}
+          >
+            <View style={styles.hudPillContents}>
+              <Text style={styles.hudPillTitle}>Target</Text>
+              <View style={styles.targetHudValue}>
+                <Text style={styles.targetHudCount}>{targetCount}</Text>
+                <Image
+                  source={TARGET_ASSETS[(lvlCfg as any).targetType || 'crate']}
+                  style={styles.targetHudImage}
+                  resizeMode="contain"
+                />
+              </View>
+            </View>
+          </Animated.View>
+
+          <View style={[styles.hudPill, styles.metricHudPill]}>
+            <Text style={styles.hudPillTitle}>Level</Text>
+            <View style={styles.levelHudValue}>
+              <Text style={styles.hudStar}>★</Text>
+              <Text style={styles.levelHudNumber}>{currentLevel}</Text>
+              <Text style={styles.hudStar}>★</Text>
+            </View>
+          </View>
+
+          <View style={[styles.hudPill, styles.metricHudPill]}>
+            <Text style={styles.hudPillTitle}>Moves</Text>
+            <Text style={styles.movesHudValue}>{moves}</Text>
+          </View>
+
+          <View style={[styles.hudPill, styles.metricHudPill]}>
+            <Text style={styles.hudPillTitle}>Score</Text>
+            <Animated.View style={[styles.scoreHudValue, { transform: [{ scale: scorePulse }] }]}>
+              <Text style={styles.scoreCoin}>🪙</Text>
+              <Text style={styles.scoreHudNumber}>{score}</Text>
+            </Animated.View>
+          </View>
+
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={profilePhotoUri ? 'Change profile photo' : 'Add profile photo'}
+            activeOpacity={0.75}
+            onPress={() => { void handleChooseProfilePhoto(); }}
+            style={styles.hudSideButton}
+          >
+            <View style={styles.hudRoundIcon}>
+              {profilePhotoUri ? (
+                <Image
+                  source={{ uri: profilePhotoUri }}
+                  style={styles.profileHudPhoto}
+                  resizeMode="cover"
+                />
+              ) : (
+                <Text style={styles.profileHudIcon}>👩‍🦰</Text>
+              )}
+              <View pointerEvents="none" style={styles.profilePhotoEditBadge}>
+                <Text style={styles.profilePhotoEditGlyph}>+</Text>
+              </View>
+            </View>
+            <Text style={styles.hudSideLabel}>Profile</Text>
+          </TouchableOpacity>
         </View>
-        <View style={styles.checkeredTrim}>
-          {Array.from({ length: 22 }, (_, index) => (
-            <View key={index} style={[styles.trimSquare, index % 2 === 0 && styles.trimSquarePink]} />
+        <View pointerEvents="none" style={styles.hudStripeTrim}>
+          {Array.from({ length: 28 }, (_, index) => (
+            <View
+              key={`hud-trim-${index}`}
+              style={[styles.hudTrimStripe, index % 2 === 0 && styles.hudTrimStripeLight]}
+            />
           ))}
         </View>
       </View>
 
       <View style={styles.gameField}>
-        <View style={[styles.boardContainer, { width: boardWidth + 10, height: boardHeight + 10 }]}>
+        <View
+          ref={boardContainerRef}
+          style={[styles.boardContainer, { width: boardWidth + 10, height: boardHeight + 10 }]}
+        >
           <View
             style={[styles.board, { width: boardWidth, height: boardHeight }]}
             // @ts-ignore
@@ -1908,7 +2232,6 @@ export default function GameScreen() {
         ))}
 
             {board.map((item, index) => {
-              const col = index % COLS;
               const isMatchedNow = matchedIndicesState.includes(index);
               
               return (
@@ -1955,7 +2278,7 @@ export default function GameScreen() {
                 },
                       ]}
                      >
-                      {item === 'bomb' || item == 'fish' ? (
+                      {item === 'bomb' || item === 'fish' ? (
                         <Animated.Image
                           source={item === 'fish' ? CANDY_ASSETS.fish : CANDY_ASSETS.bomb}
                           style={[
@@ -2125,21 +2448,57 @@ export default function GameScreen() {
           </View>
         )}
         <View style={{
+          position: "absolute",
+          bottom: 0,
+          left: 0,
+          right: 0,
           flexDirection: "row",
           justifyContent: "space-around",
           alignItems: "center",
-          width: "92%",
-          maxWidth: 380,
-          marginTop: 12,
-          marginBottom: 10,
-          paddingVertical: 8,
-          paddingHorizontal: 12,
-          backgroundColor: "rgba(20, 10, 40, 0.88)",
-          borderRadius: 24,
-          borderWidth: 2,
-          borderColor: "#FFD700",
-          alignSelf: "center",
+          width: "100%",
+          zIndex: 15,
+          paddingVertical: 10,
+          paddingHorizontal: 10,
+          backgroundColor: "#F74391",
+          borderTopLeftRadius: 20,
+          borderTopRightRadius: 20,
+          borderWidth: 3,
+          borderColor: "#FFF7FA",
+          borderBottomWidth: 0,
+          overflow: "hidden",
+          elevation: 8,
+          shadowColor: "#9E2451",
+          shadowOffset: { width: 0, height: 4 },
+          shadowOpacity: 0.3,
+          shadowRadius: 5,
         }}>
+          {Array.from({ length: Math.ceil(SCREEN_WIDTH / 30) + 2 }, (_, index) => (
+            <View
+              key={`booster-stripe-${index}`}
+              pointerEvents="none"
+              style={{
+                position: "absolute",
+                left: index * 30 - 22,
+                top: -20,
+                width: 15,
+                height: 130,
+                backgroundColor: index % 2 === 0 ? "#FFF9FB" : "#FFD0E0",
+                opacity: 0.8,
+                transform: [{ rotate: "22deg" }],
+              }}
+            />
+          ))}
+          <View pointerEvents="none" style={{
+            position: "absolute",
+            top: 7,
+            bottom: 7,
+            left: 7,
+            right: 7,
+            borderRadius: 23,
+            backgroundColor: "#FFE9B8",
+            borderWidth: 2,
+            borderColor: "#FFF5D8",
+          }} />
           {/* Booster 1: Hand */}
           <TouchableOpacity
             activeOpacity={0.7}
@@ -2147,31 +2506,34 @@ export default function GameScreen() {
             style={{ alignItems: "center", justifyContent: "center", opacity: boosterCounts.hand > 0 ? 1 : 0.45 }}
           >
             <View style={{
-              width: 52,
-              height: 52,
-              borderRadius: 26,
-              backgroundColor: "#7B2CBF",
+              width: 62,
+              height: 62,
+              borderRadius: 17,
+              backgroundColor: "#8C45D8",
               justifyContent: "center",
               alignItems: "center",
-              borderWidth: activeBooster === 'hand' ? 4 : 2,
-              borderColor: activeBooster === 'hand' ? '#FFD700' : '#E0AAFF',
+              borderWidth: activeBooster === 'hand' ? 4 : 2.5,
+              borderColor: activeBooster === 'hand' ? '#FFE76A' : '#F3D9FF',
+              elevation: 6,
             }}>
               {renderBoosterIcon('hand')}
               <View style={{
                 position: "absolute",
                 top: -4,
                 right: -4,
-                backgroundColor: "#FF007F",
-                borderRadius: 10,
-                paddingHorizontal: 5,
-                paddingVertical: 1,
-                borderWidth: 1,
+                width: 21,
+                height: 21,
+                backgroundColor: "#F82775",
+                borderRadius: 11,
+                justifyContent: "center",
+                alignItems: "center",
+                borderWidth: 2,
                 borderColor: "#FFF"
               }}>
-                <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "bold" }}>{boosterCounts.hand}</Text>
+                <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "900" }}>{boosterCounts.hand}</Text>
               </View>
             </View>
-            <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "bold", marginTop: 4 }}>Hand</Text>
+            <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "900", marginTop: 4, textShadowColor: "#582087", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 }}>Hand</Text>
           </TouchableOpacity>
 
           {/* Booster 2: Colour Bomb */}
@@ -2181,31 +2543,34 @@ export default function GameScreen() {
             style={{ alignItems: "center", justifyContent: "center", opacity: boosterCounts.bomb > 0 ? 1 : 0.45 }}
           >
             <View style={{
-              width: 56,
-              height: 56,
-              borderRadius: 28,
-              backgroundColor: "#D90429",
+              width: 66,
+              height: 66,
+              borderRadius: 17,
+              backgroundColor: "#FFC629",
               justifyContent: "center",
               alignItems: "center",
               borderWidth: activeBooster === 'bomb' ? 4 : 2.5,
-              borderColor: activeBooster === 'bomb' ? '#FFF' : '#FFD166',
+              borderColor: activeBooster === 'bomb' ? '#FFF' : '#FFF0A6',
+              elevation: 7,
             }}>
               {renderBoosterIcon('bomb', 28)}
               <View style={{
                 position: "absolute",
                 top: -4,
                 right: -4,
-                backgroundColor: "#06D6A0",
-                borderRadius: 10,
-                paddingHorizontal: 5,
-                paddingVertical: 1,
-                borderWidth: 1,
-                borderColor: "#000"
+                width: 21,
+                height: 21,
+                backgroundColor: "#F82775",
+                borderRadius: 11,
+                justifyContent: "center",
+                alignItems: "center",
+                borderWidth: 2,
+                borderColor: "#FFF"
               }}>
-                <Text style={{ color: "#000", fontSize: 10, fontWeight: "bold" }}>{boosterCounts.bomb}</Text>
+                <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "900" }}>{boosterCounts.bomb}</Text>
               </View>
             </View>
-            <Text style={{ color: "#FFD166", fontSize: 11, fontWeight: "900", marginTop: 4 }}>Bomb</Text>
+            <Text style={{ color: "#FFF3B0", fontSize: 11, fontWeight: "900", marginTop: 4, textShadowColor: "#9B6500", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 }}>Bomb</Text>
           </TouchableOpacity>
 
           {/* Booster 3: Hammer */}
@@ -2215,39 +2580,37 @@ export default function GameScreen() {
             style={{ alignItems: "center", justifyContent: "center", opacity: boosterCounts.hammer > 0 ? 1 : 0.45 }}
           >
             <View style={{
-              width: 52,
-              height: 52,
-              borderRadius: 26,
-              backgroundColor: "#0077B6",
+              width: 62,
+              height: 62,
+              borderRadius: 17,
+              backgroundColor: "#19B86A",
               justifyContent: "center",
               alignItems: "center",
-              borderWidth: activeBooster === 'hammer' ? 4 : 2,
-              borderColor: activeBooster === 'hammer' ? '#FFD700' : '#90E0EF',
+              borderWidth: activeBooster === 'hammer' ? 4 : 2.5,
+              borderColor: activeBooster === 'hammer' ? '#FFE76A' : '#C8FFE0',
+              elevation: 6,
             }}>
               {renderBoosterIcon('hammer')}
               <View style={{
                 position: "absolute",
                 top: -4,
                 right: -4,
-                backgroundColor: "#FFB703",
-                borderRadius: 10,
-                paddingHorizontal: 5,
-                paddingVertical: 1,
-                borderWidth: 1,
+                width: 21,
+                height: 21,
+                backgroundColor: "#F82775",
+                borderRadius: 11,
+                justifyContent: "center",
+                alignItems: "center",
+                borderWidth: 2,
                 borderColor: "#FFF"
               }}>
-                <Text style={{ color: "#000", fontSize: 10, fontWeight: "bold" }}>{boosterCounts.hammer}</Text>
+                <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "900" }}>{boosterCounts.hammer}</Text>
               </View>
             </View>
-            <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "bold", marginTop: 4 }}>Hammer</Text>
+            <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "900", marginTop: 4, textShadowColor: "#087342", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 }}>Hammer</Text>
           </TouchableOpacity>
         </View>
 
-        <Text style={styles.boardHint}>Match 5 candies to make a Color Bumper Bomb!</Text>
-      </View>
-
-      <View style={styles.bottomBar}>
-        <Text style={styles.bottomBarText}>Clear the crates before your moves run out!</Text>
       </View>
 
       {result ? (
@@ -2258,7 +2621,13 @@ export default function GameScreen() {
               {result === 'win' ? 'You cleared every crate!' : `${crateCells.length} crates left. Try again!`}
             </Text>
             <Pressable onPress={result === 'win' ? nextLevel : () => resetGame(currentLevel)} style={styles.resultPrimary}>
-              <Text style={styles.resultPrimaryText}>{result === 'win' ? 'NEXT LEVEL' : 'PLAY AGAIN'}</Text>
+              <Text style={styles.resultPrimaryText}>
+                {result === 'win'
+                  ? currentLevel < GAME_LEVELS.length
+                    ? 'NEXT LEVEL'
+                    : 'LEVEL MAP'
+                  : 'PLAY AGAIN'}
+              </Text>
             </Pressable>
             <Pressable
               onPress={() => {
@@ -2282,51 +2651,180 @@ export default function GameScreen() {
           </View>
         </View>
       ) : null}
+
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        {targetFlights.map((flight) => {
+          const middleX = (flight.startX + flight.targetX) / 2;
+          const middleY = Math.min(flight.startY, flight.targetY) - 42;
+          const translateX = flight.progress.interpolate({
+            inputRange: [0, 0.5, 1],
+            outputRange: [flight.startX - 15, middleX - 15, flight.targetX - 15],
+          });
+          const translateY = flight.progress.interpolate({
+            inputRange: [0, 0.5, 1],
+            outputRange: [flight.startY - 15, middleY - 15, flight.targetY - 15],
+          });
+          const scale = flight.progress.interpolate({
+            inputRange: [0, 0.8, 1],
+            outputRange: [0.85, 1, 0.65],
+          });
+
+          return (
+            <Animated.Image
+              key={flight.id}
+              source={flight.source}
+              resizeMode="contain"
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                width: 30,
+                height: 30,
+                zIndex: 600,
+                transform: [{ translateX }, { translateY }, { scale }],
+              }}
+            />
+          );
+        })}
+      </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   cellBurst: { transform: [{ scale: 1.18 }], opacity: 0.85 },
-  gameContainer: { flex: 1, backgroundColor: '#FEDCB4' },
-  kitchenHeader: { width: '100%', backgroundColor: '#FFA07A' },
-  topTableBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10 },
-  moveTag: { backgroundColor: '#FFF', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 12, alignItems: 'center' },
-  moveLabel: { fontSize: 10, fontWeight: '800', color: '#888' },
-  moveCount: { fontSize: 20, fontWeight: '900', color: '#E91E63' },
-  targetPlate: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFF', padding: 6, borderRadius: 12 },
-  targetCrateIcon: { width: 24, height: 24, backgroundColor: '#8D6E63', borderRadius: 4, marginRight: 6 },
-  targetCrateInset: { flex: 1, margin: 2, borderWidth: 1, borderColor: '#5D4037' },
-  targetCrateCross: { position: 'absolute', width: '100%', height: 2, backgroundColor: '#5D4037', top: 11 },
-  numberBadge: { minWidth: 20, alignItems: 'center' },
-  targetBadgeText: { fontSize: 16, fontWeight: '900', color: '#333' },
-  homeButton: { padding: 6 },
-  checkeredTrim: { flexDirection: 'row', height: 10, width: '100%' },
-  trimSquare: { flex: 1, backgroundColor: '#FFF' },
-  trimSquarePink: { backgroundColor: '#FF80AB' },
+  gameContainer: { flex: 1, backgroundColor: '#42C9F5' },
+  kitchenHeader: {
+    width: '100%',
+    backgroundColor: '#F43C91',
+    paddingTop: 4,
+    paddingBottom: 4,
+    borderBottomLeftRadius: 16,
+    borderBottomRightRadius: 16,
+    borderBottomWidth: 0,
+    overflow: 'hidden',
+    elevation: 7,
+  },
+  hudStripeTrim: {
+    height: 7,
+    width: '100%',
+    flexDirection: 'row',
+    overflow: 'hidden',
+    backgroundColor: '#F52D8B',
+  },
+  hudTrimStripe: {
+    width: 14,
+    height: 16,
+    backgroundColor: '#F52D8B',
+    borderRightWidth: 1,
+    borderColor: '#FCA4C6',
+    transform: [{ skewX: '-35deg' }],
+  },
+  hudTrimStripeLight: { backgroundColor: '#FFF3F8' },
+  topTableBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 5,
+    paddingVertical: 8,
+  },
+  hudSideButton: {
+    width: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginHorizontal: 1,
+  },
+  hudRoundIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#EC2581',
+    borderWidth: 2,
+    borderColor: '#FFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 4,
+  },
+  hudSideIcon: { color: '#FFF', fontSize: 32, fontWeight: '900', lineHeight: 34, marginTop: -4 },
+  profileHudIcon: { color: '#FFF', fontSize: 20, fontWeight: '900' },
+  profileHudPhoto: { width: 30, height: 30, borderRadius: 15 },
+  profilePhotoEditBadge: {
+    position: 'absolute',
+    right: -3,
+    bottom: -3,
+    width: 13,
+    height: 13,
+    borderRadius: 7,
+    backgroundColor: '#FFD447',
+    borderWidth: 1.5,
+    borderColor: '#FFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 5,
+  },
+  profilePhotoEditGlyph: { color: '#573A32', fontSize: 9, fontWeight: '900', lineHeight: 10 },
+  hudSideLabel: { color: '#FFF', fontSize: 8, fontWeight: '900', marginTop: 2, textShadowColor: '#A52B5A', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 },
+  hudPill: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 48,
+    marginHorizontal: 2,
+    paddingHorizontal: 3,
+    paddingVertical: 4,
+    borderRadius: 14,
+    backgroundColor: '#FFF0C8',
+    borderWidth: 1.5,
+    borderColor: '#F7A5C3',
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 3,
+    shadowColor: '#9B315A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+  },
+  targetHudPill: { flex: 1.12 },
+  hudPillContents: { alignItems: 'center', justifyContent: 'center' },
+  hudPillTitle: { color: '#8A5E50', fontSize: 8, fontWeight: '900', lineHeight: 11 },
+  targetHudValue: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  targetHudCount: { color: '#3D2930', fontSize: 15, fontWeight: '900', marginRight: 2 },
+  targetHudImage: { width: 25, height: 25 },
+  metricHudPill: {},
+  levelHudValue: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 2 },
+  hudStar: { color: '#E9A900', fontSize: 9, fontWeight: '900' },
+  levelHudNumber: { color: '#573A32', fontSize: 14, fontWeight: '900', marginHorizontal: 2 },
+  movesHudValue: { color: '#D8194B', fontSize: 17, fontWeight: '900', lineHeight: 21 },
+  scoreHudValue: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 2 },
+  scoreCoin: { fontSize: 11, marginRight: 1 },
+  scoreHudNumber: { color: '#7A4A16', fontSize: 11, fontWeight: '900' },
 
   gameField: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   boardContainer: {
-    backgroundColor: '#3A5576',
-    borderRadius: 14,
+    backgroundColor: '#087BCC',
+    borderRadius: 18,
     padding: 3,
-    borderWidth: 3,
-    borderColor: '#4A6B92',
-    elevation: 2,
+    borderWidth: 4,
+    borderColor: '#49D2FF',
+    elevation: 10,
+    shadowColor: '#00569A',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.5,
+    shadowRadius: 6,
   },
   board: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    backgroundColor: '#2E4766',
-    borderRadius: 10,
+    backgroundColor: '#07518B',
+    borderRadius: 12,
     overflow: 'hidden',
   },
   tile: {
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 0.5,
-    borderColor: 'rgba(255, 255, 255, 0.16)',
-    backgroundColor: 'rgba(35, 58, 87, 0.35)',
+    borderColor: 'rgba(115, 209, 255, 0.48)',
+    backgroundColor: 'rgba(4, 67, 124, 0.32)',
   },
   candyClip: { justifyContent: 'center', alignItems: 'center' },
   hiddenCandy: { opacity: 0 },

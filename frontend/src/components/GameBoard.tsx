@@ -300,7 +300,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
           <View style={{ width: '100%', maxWidth: 340, backgroundColor: '#2B1A3D', borderRadius: 24, padding: 22, alignItems: 'center', borderWidth: 2.5, borderColor: '#FFB703' }}>
             <Text style={{ fontSize: 24, fontWeight: '900', color: '#FF3366', marginBottom: 6 }}>OUT OF MOVES!</Text>
-            <Text style={{ fontSize: 13, color: '#DDD', textAlign: 'center', marginBottom: 18 }}>Don't give up! Continue playing to reach your goal.</Text>
+            <Text style={{ fontSize: 13, color: '#DDD', textAlign: 'center', marginBottom: 18 }}>Don&apos;t give up! Continue playing to reach your goal.</Text>
             
             {/* CONTINUE WITH COINS */}
             <Pressable

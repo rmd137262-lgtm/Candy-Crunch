@@ -59,6 +59,12 @@
       ],
       "expo-audio",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Candy Crunch to access your photos so you can set a profile picture."
+        }
+      ],
+      [
         "react-native-google-mobile-ads",
         {
           "androidAppId": "ca-app-pub-8747629647202579~4823880981",

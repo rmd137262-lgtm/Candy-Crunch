@@ -1,8 +1,8 @@
-export interface LevelTarget {
-  type: 'collect_color';
-  count: number;
-  color: string;
-}
+export type LevelTarget =
+  | { type: 'collect_color'; count: number; color?: string }
+  | { type: 'score' | 'clear_jelly' | 'break_wood' | 'rescue_bears'; count: number };
+
+type LevelCoordinate = [number, number];
 
 export interface LevelConfig {
   id: number;
@@ -13,6 +13,9 @@ export interface LevelConfig {
     cols: number;
     blockedTiles?: [number, number][];
   };
+  initialJelly?: LevelCoordinate[];
+  initialBears?: LevelCoordinate[];
+  initialWood?: LevelCoordinate[];
 }
 
 export const LEVELS_CONFIG: Record<number, LevelConfig> = {

@@ -68,6 +68,18 @@ export class GameStateManager {
     return this.state;
   }
 
+  public get coins(): number {
+    return this.state.coins;
+  }
+
+  public addCoins(amount: number) {
+    if (!Number.isFinite(amount)) {
+      throw new Error('Coin amount must be a finite number.');
+    }
+    this.state.coins = Math.max(0, this.state.coins + amount);
+    this.saveState();
+  }
+
   public completeLevel(levelId: number, starsEarned: number) {
     this.state.stars[levelId] = Math.max(this.state.stars[levelId] || 0, starsEarned);
     if (levelId >= this.state.highestUnlockedLevel && levelId < 50) {
