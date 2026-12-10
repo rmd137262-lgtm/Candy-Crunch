@@ -375,13 +375,16 @@ const soundManager = {
   getMuted: () => isMutedState,
 };
 
-interface LaserLine {
+type ColorBombFireball = {
   id: string;
-  fromX: number;
-  fromY: number;
-  toX: number;
-  toY: number;
-}
+  progress: Animated.Value;
+  color: string;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+  angle: number;
+};
 
 type BoosterType = 'hand' | 'bomb' | 'hammer';
 type BoosterCounts = Record<BoosterType, number>;
@@ -440,7 +443,7 @@ export default function GameScreen() {
   const [result, setResult] = useState<'win' | 'lose' | null>(null);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [swapTargetIndex, setSwapTargetIndex] = useState<number | null>(null);
-  const [lasers, setLasers] = useState<LaserLine[]>([]);
+  const [colorBombFireballs, setColorBombFireballs] = useState<ColorBombFireball[]>([]);
   const [spinningBombIndex, setSpinningBombIndex] = useState<number | null>(null);
   const bombSpinAnim = useRef(new Animated.Value(0)).current;
   const [matchedIndicesState, setMatchedIndicesState] = useState<number[]>([]);
@@ -690,7 +693,7 @@ export default function GameScreen() {
         if (generation === targetFlightGeneration.current) {
           setTargetCount((count) => Math.max(0, count - indices.length));
         }
-      }, 650);
+      }, 850);
     };
 
     if (!root || !boardView || !targetView) {
@@ -726,7 +729,7 @@ export default function GameScreen() {
             ]);
             Animated.timing(progress, {
               toValue: 1,
-              duration: 650,
+              duration: 850,
               easing: Easing.inOut(Easing.cubic),
               useNativeDriver: true,
             }).start(({ finished }) => {
@@ -812,6 +815,7 @@ export default function GameScreen() {
     const startingCrates = makeCrates(lvlCfg);
     targetFlightGeneration.current += 1;
     setTargetFlights([]);
+    setColorBombFireballs([]);
     setTargetCount(startingCrates.length);
     setScore(0);
     targetPulse.setValue(1);
@@ -855,7 +859,6 @@ export default function GameScreen() {
     isAnimatingRef.current = false;
     touchStartRef.current = null;
     setResult(null);
-    setLasers([]);
     setMatchedIndicesState([]);
     setShards([]);
     setBurstDots([]);
@@ -949,13 +952,14 @@ export default function GameScreen() {
   specialCreations: { index: number; type: string }[] = [],
   directCrateHits: number[] = [],
   suppressAdjacentCrateHits = false,
+  skipMatchedBurst = false,
 ) => {
   isAnimatingRef.current = true;
   soundManager.playPop();
   setMatchedIndicesState(matchedIndices);
 
   if (matchedIndices.length > 0) {
-    triggerBoardBurst(matchedIndices, false);
+    if (!skipMatchedBurst) triggerBoardBurst(matchedIndices, false);
     addScore(matchedIndices.length * 60);
   }
 
@@ -1352,38 +1356,108 @@ export default function GameScreen() {
 
     soundManager.playBlast();
 
-    const fromC = bombIndex % COLS;
-    const fromR = Math.floor(bombIndex / COLS);
-    const startX = fromC * tileSize + tileSize / 2;
-    const startY = fromR * tileSize + tileSize / 2;
-
+    const blastBoard = [...boardRef.current];
     const matchedIndices: number[] = [bombIndex];
-    const generatedLasers: LaserLine[] = [];
+    const targetIndices: number[] = [];
 
-    boardRef.current.forEach((candy, idx) => {
+    blastBoard.forEach((candy, idx) => {
       if (candy === targetColor && !crateRef.current.includes(idx)) {
         matchedIndices.push(idx);
-        const toC = idx % COLS;
-        const toR = Math.floor(idx / COLS);
-        generatedLasers.push({
-          id: `${bombIndex}->${idx}`,
-          fromX: startX,
-          fromY: startY,
-          toX: toC * tileSize + tileSize / 2,
-          toY: toR * tileSize + tileSize / 2,
-        });
+        targetIndices.push(idx);
       }
     });
 
-    setLasers(generatedLasers);
+    const remainingMoves = movesRef.current - 1;
+    const generation = targetFlightGeneration.current;
+    const finishBlast = () => {
+      if (generation !== targetFlightGeneration.current) return;
+      setSpinningBombIndex(null);
+      applyGravityAndFill(blastBoard, matchedIndices, remainingMoves, [], [], false, true);
+    };
+
+    if (targetIndices.length === 0 || !gameRootRef.current || !boardContainerRef.current) {
+      triggerBoardBurst(matchedIndices, false);
+      finishBlast();
+      return;
+    }
 
     setTimeout(() => {
-      triggerBoardBurst(matchedIndices, false);
-      setLasers([]);
-      setSpinningBombIndex(null);
-      const remainingMoves = movesRef.current - 1;
-      applyGravityAndFill(boardRef.current, matchedIndices, remainingMoves, []);
-    }, 0);
+      if (generation !== targetFlightGeneration.current) return;
+      setMatchedIndicesState((indices) =>
+        indices.includes(bombIndex) ? indices : [...indices, bombIndex],
+      );
+      triggerBoardBurst([bombIndex], false);
+      boardRef.current[bombIndex] = '';
+      setBoard((currentBoard) => {
+        const nextBoard = [...currentBoard];
+        nextBoard[bombIndex] = '';
+        return nextBoard;
+      });
+    }, 292);
+
+    gameRootRef.current.measureInWindow((rootX, rootY) => {
+      boardContainerRef.current?.measureInWindow((boardX, boardY) => {
+        if (generation !== targetFlightGeneration.current) return;
+
+        const startX =
+          boardX - rootX + 6 + (bombIndex % COLS) * tileSize + tileSize / 2;
+        const startY =
+          boardY - rootY + 6 + Math.floor(bombIndex / COLS) * tileSize + tileSize / 2;
+        let landedCount = 0;
+
+        targetIndices.forEach((index, orbIndex) => {
+          setTimeout(() => {
+            if (generation !== targetFlightGeneration.current) return;
+
+            const targetX =
+              boardX - rootX + 6 + (index % COLS) * tileSize + tileSize / 2;
+            const targetY =
+              boardY - rootY + 6 + Math.floor(index / COLS) * tileSize + tileSize / 2;
+            const progress = new Animated.Value(0);
+            const id = `color-bomb-orb-${generation}-${Date.now()}-${index}`;
+            const color = CANDY_PARTICLE_COLORS[targetColor] || '#FFEA00';
+
+            setColorBombFireballs((orbs) => [
+              ...orbs,
+              {
+                id,
+                progress,
+                color,
+                startX,
+                startY,
+                targetX,
+                targetY,
+                angle: Math.atan2(targetY - startY, targetX - startX),
+              },
+            ]);
+
+            Animated.timing(progress, {
+              toValue: 1,
+              duration: 400,
+              easing: Easing.out(Easing.cubic),
+              useNativeDriver: true,
+            }).start(({ finished }) => {
+              if (!finished || generation !== targetFlightGeneration.current) return;
+
+              setColorBombFireballs((orbs) => orbs.filter((orb) => orb.id !== id));
+              setMatchedIndicesState((indices) =>
+                indices.includes(index) ? indices : [...indices, index],
+              );
+              triggerBoardBurst([index], false);
+              boardRef.current[index] = '';
+              setBoard((currentBoard) => {
+                const nextBoard = [...currentBoard];
+                nextBoard[index] = '';
+                return nextBoard;
+              });
+              landedCount += 1;
+
+              if (landedCount === targetIndices.length) finishBlast();
+            });
+          }, orbIndex * 45);
+        });
+      });
+    });
   };
     const getSwapTarget = (startIndex: number, direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => {
     if (gameOverRef.current || movesRef.current <= 0 || isAnimatingRef.current) return -1;
@@ -2057,8 +2131,18 @@ export default function GameScreen() {
     );
   }
     return (
-    <SafeAreaView ref={gameRootRef} style={styles.gameContainer}>
-      <StatusBar barStyle="light-content" translucent={false} backgroundColor="#E96F9C" />
+    <SafeAreaView
+      ref={gameRootRef}
+      style={[
+        styles.gameContainer,
+        { paddingTop: (Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0) + 10 },
+      ]}
+    >
+      <StatusBar
+        barStyle="light-content"
+        translucent={Platform.OS === 'android'}
+        backgroundColor={Platform.OS === 'android' ? 'transparent' : '#E96F9C'}
+      />
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         <ImageBackground
           source={require('../assets/images/map_bg_3.png')}
@@ -2147,7 +2231,7 @@ export default function GameScreen() {
             accessibilityLabel={profilePhotoUri ? 'Change profile photo' : 'Add profile photo'}
             activeOpacity={0.75}
             onPress={() => { void handleChooseProfilePhoto(); }}
-            style={styles.hudSideButton}
+            style={[styles.hudSideButton, styles.profileHudButton]}
           >
             <View style={styles.hudRoundIcon}>
               {profilePhotoUri ? (
@@ -2303,33 +2387,6 @@ export default function GameScreen() {
                       )}
                     </Animated.View>
                   ) : null}
-                </View>
-              );
-            })}
-
-            {/* Laser beams for Color Bomb */}
-            {lasers.map((l) => {
-              const dx = l.toX - l.fromX;
-              const dy = l.toY - l.fromY;
-              const length = Math.sqrt(dx * dx + dy * dy);
-              const angle = Math.atan2(dy, dx) * (180 / Math.PI);
-
-              return (
-                <View
-                  key={l.id}
-                  pointerEvents="none"
-                  style={[
-                    styles.laserBeamContainer,
-                    {
-                      left: l.fromX,
-                      top: l.fromY,
-                      width: length,
-                      transform: [{ rotate: `${angle}deg` }],
-                    },
-                  ]}
-                >
-                  <View style={styles.laserBeamCore} />
-                  <View style={styles.laserBeamGlow} />
                 </View>
               );
             })}
@@ -2655,7 +2712,7 @@ export default function GameScreen() {
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         {targetFlights.map((flight) => {
           const middleX = (flight.startX + flight.targetX) / 2;
-          const middleY = Math.min(flight.startY, flight.targetY) - 42;
+          const middleY = Math.min(flight.startY, flight.targetY) - 50;
           const translateX = flight.progress.interpolate({
             inputRange: [0, 0.5, 1],
             outputRange: [flight.startX - 15, middleX - 15, flight.targetX - 15],
@@ -2665,8 +2722,8 @@ export default function GameScreen() {
             outputRange: [flight.startY - 15, middleY - 15, flight.targetY - 15],
           });
           const scale = flight.progress.interpolate({
-            inputRange: [0, 0.8, 1],
-            outputRange: [0.85, 1, 0.65],
+            inputRange: [0, 0.65, 1],
+            outputRange: [0.82, 1.08, 0.55],
           });
 
           return (
@@ -2687,6 +2744,78 @@ export default function GameScreen() {
           );
         })}
       </View>
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        {colorBombFireballs.map((fireball) => {
+          const translateX = fireball.progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [fireball.startX - 14, fireball.targetX - 14],
+          });
+          const translateY = fireball.progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [fireball.startY - 14, fireball.targetY - 14],
+          });
+          const scale = fireball.progress.interpolate({
+            inputRange: [0, 0.2, 0.8, 1],
+            outputRange: [0.55, 1.15, 1, 0.7],
+          });
+          const opacity = fireball.progress.interpolate({
+            inputRange: [0, 0.08, 0.85, 1],
+            outputRange: [0, 1, 1, 0],
+          });
+          const trailX = Math.cos(fireball.angle);
+          const trailY = Math.sin(fireball.angle);
+
+          return (
+            <Animated.View
+              key={fireball.id}
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                width: 28,
+                height: 28,
+                zIndex: 1100,
+                elevation: 16,
+                opacity,
+                transform: [{ translateX }, { translateY }, { scale }],
+              }}
+            >
+              <View
+                style={[
+                  styles.fireballSpark,
+                  {
+                    left: 14 - trailX * 13 - 3,
+                    top: 14 - trailY * 13 - 3,
+                    backgroundColor: fireball.color,
+                    shadowColor: fireball.color,
+                  },
+                ]}
+              />
+              <View
+                style={[
+                  styles.fireballSpark,
+                  {
+                    width: 4,
+                    height: 4,
+                    left: 14 - trailX * 20 - 2,
+                    top: 14 - trailY * 20 - 2,
+                    backgroundColor: '#FFFFFF',
+                    shadowColor: fireball.color,
+                  },
+                ]}
+              />
+              <View
+                style={[
+                  styles.fireballGlow,
+                  { backgroundColor: fireball.color, shadowColor: fireball.color },
+                ]}
+              >
+                <View style={styles.fireballCore} />
+              </View>
+            </Animated.View>
+          );
+        })}
+      </View>
     </SafeAreaView>
   );
 }
@@ -2697,10 +2826,9 @@ const styles = StyleSheet.create({
   kitchenHeader: {
     width: '100%',
     backgroundColor: '#F43C91',
-    paddingTop: 4,
-    paddingBottom: 4,
-    borderBottomLeftRadius: 16,
-    borderBottomRightRadius: 16,
+    paddingTop: 8,
+    paddingBottom: 8,
+    borderRadius: 18,
     borderBottomWidth: 0,
     overflow: 'hidden',
     elevation: 7,
@@ -2722,32 +2850,37 @@ const styles = StyleSheet.create({
   },
   hudTrimStripeLight: { backgroundColor: '#FFF3F8' },
   topTableBar: {
+    width: '100%',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 5,
-    paddingVertical: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 10,
+    gap: 3,
   },
   hudSideButton: {
-    width: 42,
+    width: 54,
+    flexShrink: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    marginHorizontal: 1,
+  },
+  profileHudButton: {
+    width: 60,
   },
   hudRoundIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
     backgroundColor: '#EC2581',
-    borderWidth: 2,
-    borderColor: '#FFF',
+    borderWidth: 2.5,
+    borderColor: '#FFE783',
     alignItems: 'center',
     justifyContent: 'center',
     elevation: 4,
   },
   hudSideIcon: { color: '#FFF', fontSize: 32, fontWeight: '900', lineHeight: 34, marginTop: -4 },
-  profileHudIcon: { color: '#FFF', fontSize: 20, fontWeight: '900' },
-  profileHudPhoto: { width: 30, height: 30, borderRadius: 15 },
+  profileHudIcon: { color: '#FFF', fontSize: 25, fontWeight: '900' },
+  profileHudPhoto: { width: 40, height: 40, borderRadius: 20 },
   profilePhotoEditBadge: {
     position: 'absolute',
     right: -3,
@@ -2763,15 +2896,15 @@ const styles = StyleSheet.create({
     elevation: 5,
   },
   profilePhotoEditGlyph: { color: '#573A32', fontSize: 9, fontWeight: '900', lineHeight: 10 },
-  hudSideLabel: { color: '#FFF', fontSize: 8, fontWeight: '900', marginTop: 2, textShadowColor: '#A52B5A', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 },
+  hudSideLabel: { color: '#FFF', fontSize: 9, fontWeight: '900', marginTop: 3, textShadowColor: '#A52B5A', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 },
   hudPill: {
     flex: 1,
     minWidth: 0,
-    minHeight: 48,
-    marginHorizontal: 2,
+    minHeight: 62,
+    marginHorizontal: 1,
     paddingHorizontal: 3,
-    paddingVertical: 4,
-    borderRadius: 14,
+    paddingVertical: 6,
+    borderRadius: 16,
     backgroundColor: '#FFF0C8',
     borderWidth: 1.5,
     borderColor: '#F7A5C3',
@@ -2784,17 +2917,17 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.2,
     shadowRadius: 2,
   },
-  targetHudPill: { flex: 1.12 },
+  targetHudPill: { flex: 1.15 },
   hudPillContents: { alignItems: 'center', justifyContent: 'center' },
-  hudPillTitle: { color: '#8A5E50', fontSize: 8, fontWeight: '900', lineHeight: 11 },
+  hudPillTitle: { color: '#8A5E50', fontSize: 9, fontWeight: '900', lineHeight: 12 },
   targetHudValue: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 1 },
   targetHudCount: { color: '#3D2930', fontSize: 15, fontWeight: '900', marginRight: 2 },
-  targetHudImage: { width: 25, height: 25 },
+  targetHudImage: { width: 28, height: 28 },
   metricHudPill: {},
   levelHudValue: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 2 },
-  hudStar: { color: '#E9A900', fontSize: 9, fontWeight: '900' },
-  levelHudNumber: { color: '#573A32', fontSize: 14, fontWeight: '900', marginHorizontal: 2 },
-  movesHudValue: { color: '#D8194B', fontSize: 17, fontWeight: '900', lineHeight: 21 },
+  hudStar: { color: '#E9A900', fontSize: 10, fontWeight: '900' },
+  levelHudNumber: { color: '#573A32', fontSize: 16, fontWeight: '900', marginHorizontal: 2 },
+  movesHudValue: { color: '#D8194B', fontSize: 18, fontWeight: '900', lineHeight: 22 },
   scoreHudValue: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 2 },
   scoreCoin: { fontSize: 11, marginRight: 1 },
   scoreHudNumber: { color: '#7A4A16', fontSize: 11, fontWeight: '900' },
@@ -2835,29 +2968,37 @@ const styles = StyleSheet.create({
   crateHorizontal: { position: 'absolute', width: '100%', height: 2, backgroundColor: '#4E342E', top: '48%' },
   crateVertical: { position: 'absolute', height: '100%', width: 2, backgroundColor: '#4E342E', left: '48%' },
 
-  laserBeamContainer: {
+  fireballGlow: {
     position: 'absolute',
-    height: 12,
+    left: 3,
+    top: 3,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    alignItems: 'center',
     justifyContent: 'center',
-    transformOrigin: '0% 50%',
-    zIndex: 999,
-    elevation: 2,
+    shadowOpacity: 1,
+    shadowRadius: 10,
+    elevation: 12,
   },
-  laserBeamCore: {
+  fireballCore: {
     position: 'absolute',
-    height: 3,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
     backgroundColor: '#FFFFFF',
-    width: '100%',
-    borderRadius: 2,
-    zIndex: 2,
   },
-  laserBeamGlow: {
+  fireballSpark: {
     position: 'absolute',
-    height: 12,
-    width: '100%',
-    backgroundColor: 'rgba(0, 229, 255, 0.75)',
-    borderRadius: 6,
-    elevation: 2,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    opacity: 0.9,
+    shadowOpacity: 1,
+    shadowRadius: 6,
+    elevation: 8,
   },
 
   boardHint: { marginTop: 12, fontSize: 13, fontWeight: '700', color: '#8D6E63' },
