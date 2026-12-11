@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   View,
@@ -21,9 +21,12 @@ import {
 } from 'react-native';
 import { Audio } from 'expo-av';
 import {
+  createInterstitialAd,
   createRewardedAd,
-  getRewardedAdTestUnitId,
-  initializeRewardedAds,
+  getInterstitialAdUnitId,
+  getRewardedAdUnitId,
+  initializeMobileAds,
+  type InterstitialAdHandle,
   type RewardedAdHandle,
 } from '../lib/rewardedAds';
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -33,16 +36,20 @@ let ROWS = 9;
 let COLS = 7;
 const STARTING_MOVES = 20;
 const HIGHEST_UNLOCKED_LEVEL_KEY = 'candy-crunch-highest-unlocked-level';
-const PROFILE_AVATAR_STORAGE_KEY = 'candy-crunch-profile-avatar';
 const PLAYER_INVENTORY_STORAGE_KEY = 'candy-crunch-player-inventory';
+const PLAYER_LIVES_STORAGE_KEY = 'candy-crunch-player-lives';
+const MAX_LIVES = 5;
+const LIFE_RECHARGE_MS = 30 * 60 * 1000;
 const CANDY_SHATTER_DURATION_MS = 520;
 const MAX_EXPLOSION_PARTICLES = 28;
-const tileSize = Math.floor(Math.min(70, (SCREEN_WIDTH - 108) / 7));
+const tileSize = Math.floor(
+  Math.min(76, (SCREEN_WIDTH - 42) / 7, Math.max(34, (SCREEN_HEIGHT - 270) / 9)),
+);
 const boardWidth = tileSize * 7;
 const boardHeight = tileSize * 9;
 
 const MAP_W = SCREEN_WIDTH;
-const MAP_H = SCREEN_HEIGHT -85;
+const MAP_H = SCREEN_HEIGHT - 85;
 
 const BASE_CANDIES = ['red', 'blue', 'egg', 'star', 'purple_gold'];
 
@@ -55,21 +62,6 @@ const CANDY_ASSETS: { [key: string]: any } = {
   bomb: require('../assets/images/candy_bomb.png'),
   fish: require('../assets/images/candy_fish_booster.png'),
 };
-
-const PROFILE_AVATARS = [
-  { id: 'red', color: '#F94B69' },
-  { id: 'blue', color: '#38B9E8' },
-  { id: 'egg', color: '#59C98A' },
-  { id: 'star', color: '#F4BD34' },
-  { id: 'purple_gold', color: '#A64ED6' },
-  { id: 'bomb', color: '#53436C' },
-  { id: 'fish', color: '#35BFB2' },
-] as const;
-
-type ProfileAvatarId = (typeof PROFILE_AVATARS)[number]['id'];
-
-const isProfileAvatarId = (value: string): value is ProfileAvatarId =>
-  PROFILE_AVATARS.some((avatar) => avatar.id === value);
 
  const fxConfettiImg = require('../assets/images/fx_confetti.png');
  
@@ -708,6 +700,11 @@ type PlayerInventory = {
   boosters: BoosterCounts;
   adsWatchedCount: number;
 };
+type PlayerLives = {
+  count: number;
+  nextLifeAt: number | null;
+};
+type RewardedAdPurpose = 'milestone' | 'life-refill';
 const DEFAULT_PLAYER_INVENTORY: PlayerInventory = {
   coins: 150,
   boosters: { hand: 3, bomb: 2, hammer: 5, colorBomb: 0 },
@@ -721,6 +718,18 @@ const storedCount = (value: unknown, fallback: number, maximum = 1_000_000) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
     ? Math.min(value, maximum)
     : fallback;
+
+const normalizePlayerLives = (value: PlayerLives, now = Date.now()): PlayerLives => {
+  if (value.count >= MAX_LIVES) return { count: MAX_LIVES, nextLifeAt: null };
+  const firstLifeAt = value.nextLifeAt ?? now + LIFE_RECHARGE_MS;
+  if (now < firstLifeAt) return { count: value.count, nextLifeAt: firstLifeAt };
+  const restored = Math.floor((now - firstLifeAt) / LIFE_RECHARGE_MS) + 1;
+  const count = Math.min(MAX_LIVES, value.count + restored);
+  return {
+    count,
+    nextLifeAt: count === MAX_LIVES ? null : firstLifeAt + restored * LIFE_RECHARGE_MS,
+  };
+};
 
 const parsePlayerInventory = (serialized: string | null): PlayerInventory => {
   if (!serialized) {
@@ -746,6 +755,7 @@ const parsePlayerInventory = (serialized: string | null): PlayerInventory => {
 type TargetFlight = {
   id: string;
   progress: Animated.Value;
+  pop: Animated.Value;
   generation: number;
   source: any;
   startX: number;
@@ -753,6 +763,184 @@ type TargetFlight = {
   targetX: number;
   targetY: number;
 };
+
+function CandyCharacter({
+  size,
+  matchSignal,
+  cheerSignal,
+}: {
+  size: number;
+  matchSignal: number;
+  cheerSignal: number;
+}) {
+  const breathing = useRef(new Animated.Value(0)).current;
+  const blink = useRef(new Animated.Value(0)).current;
+  const bounce = useRef(new Animated.Value(0)).current;
+  const cheer = useRef(new Animated.Value(0)).current;
+  const joyful = useRef(new Animated.Value(0)).current;
+  const [sparkle, setSparkle] = useState(false);
+
+  useEffect(() => {
+    const idle = Animated.loop(
+      Animated.sequence([
+        Animated.timing(breathing, {
+          toValue: 1,
+          duration: 1100,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(breathing, {
+          toValue: 0,
+          duration: 1100,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    const blinking = Animated.loop(
+      Animated.sequence([
+        Animated.delay(2100),
+        Animated.timing(blink, { toValue: 1, duration: 90, useNativeDriver: true }),
+        Animated.timing(blink, { toValue: 0, duration: 110, useNativeDriver: true }),
+      ]),
+    );
+    idle.start();
+    blinking.start();
+    return () => {
+      idle.stop();
+      blinking.stop();
+    };
+  }, [blink, breathing]);
+
+  useEffect(() => {
+    if (matchSignal === 0) return;
+    setSparkle(true);
+    bounce.setValue(0);
+    Animated.parallel([
+      Animated.sequence([
+        Animated.spring(bounce, {
+          toValue: 1,
+          speed: 28,
+          bounciness: 12,
+          useNativeDriver: true,
+        }),
+        Animated.spring(bounce, {
+          toValue: 0,
+          speed: 20,
+          bounciness: 8,
+          useNativeDriver: true,
+        }),
+      ]),
+      Animated.sequence([
+        Animated.timing(joyful, { toValue: 1, duration: 100, useNativeDriver: true }),
+        Animated.delay(500),
+        Animated.timing(joyful, { toValue: 0, duration: 180, useNativeDriver: true }),
+      ]),
+    ]).start(() => setSparkle(false));
+  }, [bounce, joyful, matchSignal]);
+
+  useEffect(() => {
+    if (cheerSignal === 0) return;
+    setSparkle(true);
+    cheer.setValue(0);
+    Animated.sequence([
+      Animated.timing(cheer, { toValue: 1, duration: 620, easing: Easing.out(Easing.back(1.7)), useNativeDriver: true }),
+      Animated.timing(cheer, { toValue: 0, duration: 420, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+    ]).start(() => setSparkle(false));
+  }, [cheer, cheerSignal]);
+
+  const idleY = breathing.interpolate({ inputRange: [0, 1], outputRange: [1, -1.5] });
+  const matchY = bounce.interpolate({ inputRange: [0, 0.45, 1], outputRange: [0, -size * 0.18, 0] });
+  const cheerY = cheer.interpolate({ inputRange: [0, 0.35, 0.7, 1], outputRange: [0, -size * 0.3, size * 0.04, 0] });
+  const faceScale = cheer.interpolate({ inputRange: [0, 0.35, 0.7, 1], outputRange: [1, 1.16, 1.08, 1] });
+  const matchScale = bounce.interpolate({ inputRange: [0, 0.45, 1], outputRange: [1, 1.14, 1] });
+  const combinedFaceScale = Animated.multiply(faceScale, matchScale);
+  const faceRotate = breathing.interpolate({ inputRange: [0, 1], outputRange: ['-2deg', '2deg'] });
+  const eyeScaleY = blink.interpolate({ inputRange: [0, 0.72, 1], outputRange: [1, 0.12, 1] });
+  const happySmile = joyful.interpolate({ inputRange: [0, 1], outputRange: [0.82, 1.35] });
+  const glowOpacity = Animated.add(
+    joyful.interpolate({ inputRange: [0, 1], outputRange: [0.16, 0.62] }),
+    cheer.interpolate({ inputRange: [0, 1], outputRange: [0, 0.38] }),
+  );
+
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.characterGlow,
+          {
+            width: size * 1.15,
+            height: size * 1.15,
+            borderRadius: size,
+            opacity: glowOpacity,
+            transform: [
+              {
+                scale: cheer.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.88, 1.3],
+                }),
+              },
+            ],
+          },
+        ]}
+      />
+      <Animated.View
+        style={[
+          styles.characterHead,
+          {
+            width: size,
+            height: size,
+            transform: [
+              { translateY: Animated.add(idleY, Animated.add(matchY, cheerY)) },
+              { rotate: faceRotate },
+              { scale: combinedFaceScale },
+            ],
+          },
+        ]}
+      >
+        <View style={[styles.characterFace, { width: size * 0.82, height: size * 0.82, borderRadius: size * 0.42 }]}>
+          <View style={[styles.characterHair, { width: size * 0.44, height: size * 0.25, top: size * 0.025 }]} />
+          <View style={[styles.characterHairDot, { left: size * 0.3, top: size * 0.03, width: size * 0.15, height: size * 0.15, borderRadius: size * 0.1 }]} />
+          <View style={[styles.characterEyeRow, { top: size * 0.35, gap: size * 0.14 }]}>
+            {[0, 1].map((eye) => (
+              <Animated.View
+                key={eye}
+                style={[
+                  styles.characterEye,
+                  { width: size * 0.09, height: size * 0.14, borderRadius: size * 0.07, transform: [{ scaleY: eyeScaleY }] },
+                ]}
+              >
+                <View style={[styles.characterEyeGlint, { width: size * 0.035, height: size * 0.035, borderRadius: size * 0.02 }]} />
+              </Animated.View>
+            ))}
+          </View>
+          <View style={[styles.characterCheek, styles.characterCheekLeft, { top: size * 0.53, width: size * 0.16, height: size * 0.08, borderRadius: size * 0.1 }]} />
+          <View style={[styles.characterCheek, styles.characterCheekRight, { top: size * 0.53, width: size * 0.16, height: size * 0.08, borderRadius: size * 0.1 }]} />
+          <Animated.View
+            style={[
+              styles.characterSmile,
+              {
+                top: size * 0.52,
+                width: size * 0.28,
+                height: size * 0.14,
+                borderBottomLeftRadius: size * 0.14,
+                borderBottomRightRadius: size * 0.14,
+                transform: [{ scaleX: happySmile }],
+              },
+            ]}
+          />
+        </View>
+      </Animated.View>
+      {sparkle ? (
+        <>
+          <Text style={[styles.characterSparkle, { top: size * 0.02, right: size * 0.02, fontSize: size * 0.27 }]}>✦</Text>
+          <Text style={[styles.characterSparkle, { bottom: size * 0.12, left: size * 0.02, fontSize: size * 0.2 }]}>✧</Text>
+        </>
+      ) : null}
+    </View>
+  );
+}
 
 export default function GameScreen() {
   const [isLoading, setIsLoading] = useState(true);
@@ -792,7 +980,8 @@ export default function GameScreen() {
   const [crateCells, setCrateCells] = useState<number[]>([]);
   const [targetCount, setTargetCount] = useState(0);
   const [score, setScore] = useState(0);
-  const [profileAvatar, setProfileAvatar] = useState<ProfileAvatarId>('purple_gold');
+  const [characterMatchSignal, setCharacterMatchSignal] = useState(0);
+  const [characterCheerSignal, setCharacterCheerSignal] = useState(0);
   const [targetFlights, setTargetFlights] = useState<TargetFlight[]>([]);
   const [boosterCounts, setBoosterCounts] = useState<BoosterCounts>(
     DEFAULT_PLAYER_INVENTORY.boosters,
@@ -801,6 +990,9 @@ export default function GameScreen() {
   const [adsWatchedCount, setAdsWatchedCount] = useState(
     DEFAULT_PLAYER_INVENTORY.adsWatchedCount,
   );
+  const [lives, setLives] = useState(MAX_LIVES);
+  const [lifeCountdown, setLifeCountdown] = useState(0);
+  const [livesLoaded, setLivesLoaded] = useState(false);
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
   const [rewardedAdLoaded, setRewardedAdLoaded] = useState(false);
   const [rewardedAdLoading, setRewardedAdLoading] = useState(false);
@@ -848,8 +1040,15 @@ export default function GameScreen() {
   const boosterCountsRef = useRef<BoosterCounts>(DEFAULT_PLAYER_INVENTORY.boosters);
   const coinsRef = useRef(DEFAULT_PLAYER_INVENTORY.coins);
   const adsWatchedCountRef = useRef(DEFAULT_PLAYER_INVENTORY.adsWatchedCount);
+  const livesRef = useRef<PlayerLives>({ count: MAX_LIVES, nextLifeAt: null });
+  const lossLifeChargedRef = useRef(false);
+  const rewardedAdPurposeRef = useRef<RewardedAdPurpose>('milestone');
   const inventoryWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const rewardedAdRef = useRef<RewardedAdHandle | null>(null);
+  const interstitialAdRef = useRef<InterstitialAdHandle | null>(null);
+  const interstitialAdLoadedRef = useRef(false);
+  const pendingInterstitialResolveRef = useRef<((closed: boolean) => void) | null>(null);
+  const levelCompleteAdStartedRef = useRef(false);
   const rewardProcessingRef = useRef(false);
   const rewardEarnedInCurrentAdRef = useRef(false);
   const activeBoosterRef = useRef<BoosterType | null>(null);
@@ -901,9 +1100,52 @@ export default function GameScreen() {
     return persistPlayerInventory(inventory);
   };
 
+  const persistLives = useCallback((value: PlayerLives) => {
+    livesRef.current = value;
+    setLives(value.count);
+    setLifeCountdown(
+      value.nextLifeAt === null ? 0 : Math.max(0, Math.ceil((value.nextLifeAt - Date.now()) / 1000)),
+    );
+    AsyncStorage.setItem(PLAYER_LIVES_STORAGE_KEY, JSON.stringify(value)).catch((error) => {
+      console.error('Failed to persist player lives:', error);
+    });
+  }, []);
+
+  const creditOneLifeFromAd = () => {
+    const now = Date.now();
+    const currentLives = normalizePlayerLives(livesRef.current, now);
+    const count = Math.min(MAX_LIVES, currentLives.count + 1);
+    persistLives({
+      count,
+      nextLifeAt: count === MAX_LIVES
+        ? null
+        : currentLives.nextLifeAt ?? now + LIFE_RECHARGE_MS,
+    });
+    setRewardToast('+1 life earned!');
+  };
+
+  const chargeLifeForLoss = useCallback(() => {
+    if (lossLifeChargedRef.current) return;
+    lossLifeChargedRef.current = true;
+    const now = Date.now();
+    const currentLives = normalizePlayerLives(livesRef.current, now);
+    if (currentLives.count > 0) {
+      const count = currentLives.count - 1;
+      persistLives({
+        count,
+        nextLifeAt: currentLives.nextLifeAt ?? now + LIFE_RECHARGE_MS,
+      });
+    }
+  }, [persistLives]);
+
   const handleEarnedReward = async () => {
     if (rewardProcessingRef.current) return;
     rewardProcessingRef.current = true;
+    if (rewardedAdPurposeRef.current === 'life-refill') {
+      creditOneLifeFromAd();
+      rewardProcessingRef.current = false;
+      return;
+    }
     const nextInventory: PlayerInventory = {
       coins: coinsRef.current,
       boosters: { ...boosterCountsRef.current },
@@ -975,6 +1217,34 @@ export default function GameScreen() {
     }
   };
 
+  const showLevelCompleteInterstitial = () => {
+    const ad = interstitialAdRef.current;
+    if (!ad || !interstitialAdLoadedRef.current || pendingInterstitialResolveRef.current) {
+      return Promise.resolve(false);
+    }
+
+    return new Promise<boolean>((resolve) => {
+      pendingInterstitialResolveRef.current = resolve;
+      const handleShowError = (error: unknown) => {
+        console.error('Failed to show level-complete interstitial:', error);
+        interstitialAdLoadedRef.current = false;
+        try {
+          ad.load();
+        } catch (loadError) {
+          console.error('Failed to reload interstitial after show error:', loadError);
+        }
+        const finish = pendingInterstitialResolveRef.current;
+        pendingInterstitialResolveRef.current = null;
+        finish?.(false);
+      };
+      try {
+        void ad.show().catch(handleShowError);
+      } catch (error) {
+        handleShowError(error);
+      }
+    });
+  };
+
   useEffect(() => {
     let cancelled = false;
     const restorePlayerInventory = async () => {
@@ -1004,69 +1274,201 @@ export default function GameScreen() {
 
   useEffect(() => {
     let cancelled = false;
-    const unsubscribers: (() => void)[] = [];
+    const restoreLives = async () => {
+      try {
+        const serialized = await AsyncStorage.getItem(PLAYER_LIVES_STORAGE_KEY);
+        let restored: PlayerLives = { count: MAX_LIVES, nextLifeAt: null };
+        if (serialized) {
+          const parsed: unknown = JSON.parse(serialized);
+          if (!isRecord(parsed)) throw new Error('Stored player lives must be an object.');
+          restored = normalizePlayerLives({
+            count: storedCount(parsed.count, MAX_LIVES, MAX_LIVES),
+            nextLifeAt:
+              typeof parsed.nextLifeAt === 'number' && Number.isFinite(parsed.nextLifeAt)
+                ? parsed.nextLifeAt
+                : null,
+          });
+        }
+        if (cancelled) return;
+        livesRef.current = restored;
+        setLives(restored.count);
+        setLifeCountdown(
+          restored.nextLifeAt === null
+            ? 0
+            : Math.max(0, Math.ceil((restored.nextLifeAt - Date.now()) / 1000)),
+        );
+        if (serialized && restored.nextLifeAt !== JSON.parse(serialized).nextLifeAt) {
+          await AsyncStorage.setItem(PLAYER_LIVES_STORAGE_KEY, JSON.stringify(restored));
+        }
+      } catch (error) {
+        console.error('Failed to restore player lives:', error);
+      } finally {
+        if (!cancelled) setLivesLoaded(true);
+      }
+    };
+    void restoreLives();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-    if (Platform.OS === 'web') {
-      setRewardedAdError('Rewarded ads are available in the Android and iOS app.');
+  useEffect(() => {
+    if (!livesLoaded) return;
+    const interval = setInterval(() => {
+      const current = livesRef.current;
+      const updated = normalizePlayerLives(current);
+      if (updated.count !== current.count || updated.nextLifeAt !== current.nextLifeAt) {
+        persistLives(updated);
+      } else if (updated.nextLifeAt !== null) {
+        setLifeCountdown(Math.max(0, Math.ceil((updated.nextLifeAt - Date.now()) / 1000)));
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [livesLoaded, persistLives]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const unsubscribers: (() => void)[] = [];
+    let rewardedRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let interstitialRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let rewardedAd: RewardedAdHandle | null = null;
+    let interstitialAd: InterstitialAdHandle | null = null;
+
+    if (Platform.OS !== 'android') {
+      setRewardedAdLoading(false);
+      setRewardedAdError('Production ads are currently configured for Android only.');
       return () => {};
     }
 
-    const adUnitId = __DEV__
-      ? getRewardedAdTestUnitId()
-      : process.env.EXPO_PUBLIC_ADMOB_REWARDED_UNIT_ID;
-    if (!adUnitId) {
-      setRewardedAdError('Rewarded ads are not configured for this release.');
+    const rewardedAdUnitId = getRewardedAdUnitId();
+    const interstitialAdUnitId = getInterstitialAdUnitId();
+    if (!rewardedAdUnitId || !interstitialAdUnitId) {
+      setRewardedAdLoading(false);
+      setRewardedAdError('Production rewarded ads are not configured.');
       return () => {};
     }
 
     setRewardedAdLoading(true);
     setRewardedAdError(null);
-    let ad: RewardedAdHandle | null = null;
-    void initializeRewardedAds()
-      .then(() => {
+
+    const scheduleRewardedRetry = () => {
+      if (cancelled || rewardedRetryTimer) return;
+      rewardedRetryTimer = setTimeout(() => {
+        rewardedRetryTimer = null;
+        loadRewardedAd();
+      }, 5000);
+    };
+    const loadRewardedAd = () => {
+      if (cancelled || !rewardedAd) return;
+      setRewardedAdLoading(true);
+      try {
+        rewardedAd.load();
+      } catch (error) {
+        console.error('Failed to preload rewarded ad:', error);
+        setRewardedAdLoading(false);
+        setRewardedAdError('Rewarded ad unavailable. Retrying automatically.');
+        scheduleRewardedRetry();
+      }
+    };
+    const scheduleInterstitialRetry = () => {
+      if (cancelled || interstitialRetryTimer) return;
+      interstitialRetryTimer = setTimeout(() => {
+        interstitialRetryTimer = null;
+        loadInterstitialAd();
+      }, 5000);
+    };
+    const loadInterstitialAd = () => {
+      if (cancelled || !interstitialAd) return;
+      try {
+        interstitialAd.load();
+      } catch (error) {
+        console.error('Failed to preload interstitial ad:', error);
+        scheduleInterstitialRetry();
+      }
+    };
+
+    void initializeMobileAds()
+      .then((initialized) => {
         if (cancelled) return;
-        ad = createRewardedAd(adUnitId);
-        if (!ad) {
+        if (!initialized) {
           setRewardedAdLoading(false);
-          setRewardedAdError('Rewarded ads are unavailable on this platform.');
+          setRewardedAdError('Google Mobile Ads is unavailable in this app environment.');
           return;
         }
-        rewardedAdRef.current = ad;
+        rewardedAd = createRewardedAd(rewardedAdUnitId);
+        interstitialAd = createInterstitialAd(interstitialAdUnitId);
+        if (!rewardedAd || !interstitialAd) {
+          setRewardedAdLoading(false);
+          setRewardedAdError('Google Mobile Ads is unavailable on this platform.');
+          return;
+        }
+        rewardedAdRef.current = rewardedAd;
+        interstitialAdRef.current = interstitialAd;
         unsubscribers.push(
-          ad.addLoadedListener(() => {
+          rewardedAd.addLoadedListener(() => {
+            if (rewardedRetryTimer) {
+              clearTimeout(rewardedRetryTimer);
+              rewardedRetryTimer = null;
+            }
             setRewardedAdLoaded(true);
             setRewardedAdLoading(false);
             setRewardedAdError(null);
           }),
-          ad.addEarnedRewardListener(() => {
+          rewardedAd.addEarnedRewardListener(() => {
+            if (rewardEarnedInCurrentAdRef.current) return;
             rewardEarnedInCurrentAdRef.current = true;
             void handleEarnedRewardRef.current();
           }),
-          ad.addClosedListener(() => {
+          rewardedAd.addClosedListener(() => {
             setRewardedAdShowing(false);
             setRewardedAdLoaded(false);
             if (!rewardEarnedInCurrentAdRef.current) {
-              setRewardToast('No reward this time. Complete the next ad to earn progress.');
+              setRewardToast(
+                rewardedAdPurposeRef.current === 'life-refill'
+                  ? 'Ad not completed. Your lives were not refilled.'
+                  : 'No reward this time. Complete the next ad to earn progress.',
+              );
             }
             rewardEarnedInCurrentAdRef.current = false;
-            setRewardedAdLoading(true);
-            try {
-              ad?.load();
-            } catch (error) {
-              console.error('Failed to reload rewarded ad:', error);
-              setRewardedAdLoading(false);
-              setRewardedAdError('Could not reload an ad. Tap Try Again to retry.');
-            }
+            loadRewardedAd();
           }),
-          ad.addErrorListener((error) => {
+          rewardedAd.addErrorListener((error) => {
             console.error('Rewarded ad error:', error);
             setRewardedAdLoaded(false);
             setRewardedAdLoading(false);
             setRewardedAdShowing(false);
             setRewardedAdError('Rewarded ad unavailable. Please try again later.');
+            scheduleRewardedRetry();
+          }),
+          interstitialAd.addLoadedListener(() => {
+            if (interstitialRetryTimer) {
+              clearTimeout(interstitialRetryTimer);
+              interstitialRetryTimer = null;
+            }
+            interstitialAdLoadedRef.current = true;
+          }),
+          interstitialAd.addClosedListener(() => {
+            if (interstitialRetryTimer) {
+              clearTimeout(interstitialRetryTimer);
+              interstitialRetryTimer = null;
+            }
+            interstitialAdLoadedRef.current = false;
+            const finish = pendingInterstitialResolveRef.current;
+            pendingInterstitialResolveRef.current = null;
+            finish?.(true);
+            loadInterstitialAd();
+          }),
+          interstitialAd.addErrorListener((error) => {
+            console.error('Interstitial ad error:', error);
+            interstitialAdLoadedRef.current = false;
+            const finish = pendingInterstitialResolveRef.current;
+            pendingInterstitialResolveRef.current = null;
+            finish?.(false);
+            scheduleInterstitialRetry();
           }),
         );
-        ad.load();
+        loadRewardedAd();
+        loadInterstitialAd();
       })
       .catch((error) => {
         if (cancelled) return;
@@ -1077,8 +1479,13 @@ export default function GameScreen() {
 
     return () => {
       cancelled = true;
+      if (rewardedRetryTimer) clearTimeout(rewardedRetryTimer);
+      if (interstitialRetryTimer) clearTimeout(interstitialRetryTimer);
       unsubscribers.forEach((unsubscribe) => unsubscribe());
       rewardedAdRef.current = null;
+      interstitialAdRef.current = null;
+      interstitialAdLoadedRef.current = false;
+      pendingInterstitialResolveRef.current = null;
     };
   }, []);
     useEffect(() => {
@@ -1176,23 +1583,6 @@ export default function GameScreen() {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    AsyncStorage.getItem(PROFILE_AVATAR_STORAGE_KEY)
-      .then((savedAvatar) => {
-        if (!cancelled && savedAvatar && isProfileAvatarId(savedAvatar)) {
-          setProfileAvatar(savedAvatar);
-        }
-      })
-      .catch((error) => {
-        console.error('Failed to restore profile avatar:', error);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
     if (result !== 'win') return;
 
     const nextUnlockedLevel = Math.min(
@@ -1209,6 +1599,9 @@ export default function GameScreen() {
 
   const triggerBoardBurst = (indices: number[], isCrateBreak = false) => {
     soundManager.playPop();
+    if (!isCrateBreak && indices.length > 0) {
+      setCharacterMatchSignal((signal) => signal + 1);
+    }
     const generation = ++burstGenerationRef.current;
     shatterGenerationRef.current += 1;
     setCandyShatterChunks([]);
@@ -1381,7 +1774,7 @@ export default function GameScreen() {
         if (generation === targetFlightGeneration.current) {
           setTargetCount((count) => Math.max(0, count - indices.length));
         }
-      }, 850);
+      }, 870);
     };
 
     if (!root || !boardView || !targetView) {
@@ -1396,10 +1789,11 @@ export default function GameScreen() {
           const targetCenterY = targetY - rootY + targetHeight / 2;
 
           indices.forEach((index, flightIndex) => {
-            const startX = boardX - rootX + 6 + (index % COLS) * tileSize + tileSize / 2;
+            const startX = boardX - rootX + 7 + (index % COLS) * tileSize + tileSize / 2;
             const startY =
-              boardY - rootY + 6 + Math.floor(index / COLS) * tileSize + tileSize / 2;
+              boardY - rootY + 7 + Math.floor(index / COLS) * tileSize + tileSize / 2;
             const progress = new Animated.Value(0);
+            const pop = new Animated.Value(0);
             const id = `target-flight-${generation}-${Date.now()}-${index}-${flightIndex}`;
 
             setTargetFlights((flights) => [
@@ -1407,6 +1801,7 @@ export default function GameScreen() {
               {
                 id,
                 progress,
+                pop,
                 generation,
                 source: targetAsset,
                 startX,
@@ -1415,26 +1810,34 @@ export default function GameScreen() {
                 targetY: targetCenterY,
               },
             ]);
-            Animated.timing(progress, {
-              toValue: 1,
-              duration: 850,
-              easing: Easing.inOut(Easing.cubic),
-              useNativeDriver: true,
-            }).start(({ finished }) => {
+            Animated.sequence([
+              Animated.timing(pop, {
+                toValue: 1,
+                duration: 220,
+                easing: Easing.out(Easing.quad),
+                useNativeDriver: true,
+              }),
+              Animated.timing(progress, {
+                toValue: 1,
+                duration: 650,
+                easing: Easing.inOut(Easing.cubic),
+                useNativeDriver: true,
+              }),
+            ]).start(({ finished }) => {
               if (!finished || generation !== targetFlightGeneration.current) return;
               setTargetFlights((flights) => flights.filter((flight) => flight.id !== id));
               setTargetCount((count) => Math.max(0, count - 1));
               Animated.sequence([
-                Animated.spring(targetPulse, {
-                  toValue: 1.15,
-                  speed: 30,
-                  bounciness: 8,
+                Animated.timing(targetPulse, {
+                  toValue: 1.25,
+                  duration: 100,
+                  easing: Easing.out(Easing.quad),
                   useNativeDriver: true,
                 }),
-                Animated.spring(targetPulse, {
+                Animated.timing(targetPulse, {
                   toValue: 1,
-                  speed: 24,
-                  bounciness: 5,
+                  duration: 140,
+                  easing: Easing.inOut(Easing.quad),
                   useNativeDriver: true,
                 }),
               ]).start();
@@ -1500,6 +1903,8 @@ export default function GameScreen() {
     setActiveBooster(null);
     setHandFirstIndex(null);
     const lvlCfg = GAME_LEVELS.find((l) => l.id === lvlNum) || GAME_LEVELS[0];
+    lossLifeChargedRef.current = false;
+    levelCompleteAdStartedRef.current = false;
     COLS = lvlCfg.cols;
     ROWS = lvlCfg.rows;
     setMoves(lvlCfg.moves);
@@ -1916,11 +2321,18 @@ export default function GameScreen() {
     if (updatedCrates.length === 0) {
       setGameOver(true);
       gameOverRef.current = true;
-      setResult('win');
-      soundManager.playWin();
+      if (!levelCompleteAdStartedRef.current) {
+        levelCompleteAdStartedRef.current = true;
+        void showLevelCompleteInterstitial().then(() => {
+          setCharacterCheerSignal((signal) => signal + 1);
+          setResult('win');
+          soundManager.playWin();
+        });
+      }
     } else if (remainingMoves <= 0) {
       setGameOver(true);
       gameOverRef.current = true;
+      chargeLifeForLoss();
       setResult('lose');
       soundManager.playOver();
     }
@@ -2730,7 +3142,7 @@ export default function GameScreen() {
 
   const handleReferApp = async () => {
     const referralMessage =
-      'Play Candy Crunch with me! Get the game on Google Play: https://play.google.com/store/apps/details?id=com.rashiddigitalstudio.candycrunch';
+      'Join me in Candy Crunch! Play now: https://play.google.com/store/apps/details?id=com.rashiddigitalstudio.candycrunch';
 
     try {
       if (
@@ -2751,17 +3163,6 @@ export default function GameScreen() {
       if (error instanceof Error && error.name === 'AbortError') return;
       console.error('Failed to share Candy Crunch referral:', error);
       alert('Could not share the referral link. Please try again.');
-    }
-  };
-
-  const handleSelectProfileAvatar = async (avatarId: ProfileAvatarId) => {
-    setProfileAvatar(avatarId);
-    setActiveModal(null);
-    try {
-      await AsyncStorage.setItem(PROFILE_AVATAR_STORAGE_KEY, avatarId);
-    } catch (error) {
-      console.error('Failed to save profile avatar:', error);
-      alert('Avatar changed, but it could not be saved for next time.');
     }
   };
 
@@ -2811,6 +3212,64 @@ export default function GameScreen() {
     setScreen('home');
   };
 
+  const startLevel = (levelId: number) => {
+    if (!livesLoaded || !inventoryLoaded) return;
+    if (livesRef.current.count <= 0) {
+      setRewardToast(null);
+      setActiveModal('lives');
+      return;
+    }
+    resetGame(levelId);
+    setTimeout(() => soundManager.stopBGM(), 500);
+    setScreen('game');
+  };
+
+  const buyShopBooster = async (booster: Exclude<BoosterType, 'hand'>, price: number) => {
+    if (!inventoryLoaded) return;
+    if (coinsRef.current < price) {
+      alert('Not enough coins. Earn more coins and try again.');
+      return;
+    }
+    const inventory: PlayerInventory = {
+      coins: coinsRef.current - price,
+      boosters: { ...boosterCountsRef.current, [booster]: boosterCountsRef.current[booster] + 1 },
+      adsWatchedCount: adsWatchedCountRef.current,
+    };
+    try {
+      await updatePlayerInventory(inventory);
+    } catch (error) {
+      console.error('Failed to buy booster:', error);
+      alert('Your purchase could not be saved. Please try again.');
+    }
+  };
+
+  const refillLivesWithCoins = async () => {
+    if (!inventoryLoaded || !livesLoaded || livesRef.current.count >= MAX_LIVES) return;
+    if (coinsRef.current < 50) {
+      alert('You need 50 coins to refill your lives.');
+      return;
+    }
+    const inventory: PlayerInventory = {
+      coins: coinsRef.current - 50,
+      boosters: { ...boosterCountsRef.current },
+      adsWatchedCount: adsWatchedCountRef.current,
+    };
+    try {
+      await updatePlayerInventory(inventory);
+      persistLives({ count: MAX_LIVES, nextLifeAt: null });
+      setRewardToast('Lives refilled!');
+    } catch (error) {
+      console.error('Failed to refill lives with coins:', error);
+      alert('Your purchase could not be saved. Please try again.');
+    }
+  };
+
+  const watchAdForLives = () => {
+    rewardedAdPurposeRef.current = 'life-refill';
+    setRewardToast(null);
+    void showRewardedAd();
+  };
+
    if (isLoading) {
     const barWidth = progressAnim.interpolate({
       inputRange: [0, 1],
@@ -2833,29 +3292,100 @@ export default function GameScreen() {
   if (screen === 'home') {
     const currentMap = MAP_CONFIGS[0];
     return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: '#000' }}>
-        <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
-
-        {/* Top Header */}
-        <View style={{ position: 'absolute', top: 25, left: 14, right: 14, zIndex: 9999, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <View style={styles.homeScreen}>
+        <StatusBar barStyle="dark-content" translucent backgroundColor="transparent" />
+        <Image
+          source={currentMap.bg}
+          style={StyleSheet.absoluteFillObject}
+          resizeMode="stretch"
+          fadeDuration={0}
+        />
+        <View
+          style={[
+            styles.homeHeader,
+            { top: Platform.OS === 'ios' ? 45 : (StatusBar.currentHeight ?? 0) + 7 },
+          ]}
+        >
+          <View pointerEvents="none" style={styles.homeHeaderStripeLayer}>
+            {Array.from({ length: 18 }, (_, index) => (
+              <View
+                key={`home-header-stripe-${index}`}
+                style={[styles.homeHeaderStripe, { left: index * 27 - 8 }]}
+              />
+            ))}
+          </View>
+          <View pointerEvents="none" style={styles.homeHeaderGloss} />
           <TouchableOpacity
             accessibilityRole="button"
-            accessibilityLabel="Refer Candy Crunch to a friend"
+            accessibilityLabel="Invite a friend to play Candy Crunch"
             onPress={() => { void handleReferApp(); }}
-            style={{ backgroundColor: 'rgba(0,0,0,0.65)', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, borderWidth: 1.5, borderColor: '#FF85A1' }}
+            style={styles.inviteButton}
           >
-            <Text style={{ color: '#FFF', fontWeight: 'bold', fontSize: 13 }}>📤 Refer</Text>
+            <Text style={styles.inviteIcon}>🎁</Text>
+            <Text style={styles.inviteText}>INVITE</Text>
           </TouchableOpacity>
-          <View style={{ flexDirection: 'row', backgroundColor: 'rgba(0,0,0,0.75)', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 20, borderWidth: 1.5, borderColor: '#FFBE0B', gap: 12 }}>
-            <Text style={{ color: '#FFF', fontWeight: 'bold', fontSize: 13 }}>❤️ 5</Text>
-            <Text style={{ color: '#FFF', fontWeight: 'bold', fontSize: 13 }}>🪙 {coins}</Text>
+          <View style={styles.homeAvatarBadge}>
+            <View style={styles.homeAvatarFrame}>
+              <CandyCharacter
+                size={39}
+                matchSignal={characterMatchSignal}
+                cheerSignal={characterCheerSignal}
+              />
+            </View>
+            <View style={styles.homeLevelBadge}>
+              <Text style={styles.homeLevelBadgeText}>{highestUnlockedLevel}</Text>
+            </View>
+          </View>
+          <View style={styles.homeHeaderActions}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={`Lives ${lives} of ${MAX_LIVES}. Tap to refill.`}
+              onPress={() => {
+                setRewardToast(null);
+                setActiveModal('lives');
+              }}
+              style={styles.homeStatusPill}
+            >
+              <Text style={styles.homePillIcon}>❤️</Text>
+              <View>
+                <Text style={styles.homePillValue}>{lives}</Text>
+                <Text style={styles.homePillTag}>
+                  {lives >= MAX_LIVES
+                    ? 'FULL'
+                    : `${String(Math.floor(lifeCountdown / 60)).padStart(2, '0')}:${String(lifeCountdown % 60).padStart(2, '0')}`}
+                </Text>
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={`Open booster shop. ${coins} coins.`}
+              onPress={() => setActiveModal('shop')}
+              style={styles.homeStatusPill}
+            >
+              <Text style={styles.homePillIcon}>🪙</Text>
+              <View>
+                <Text style={styles.homePillValue}>{coins}</Text>
+                <Text style={styles.homePillTag}>COINS</Text>
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Open settings"
+              onPress={() => setActiveModal('settings')}
+              style={styles.homeGearButton}
+            >
+              <Text style={styles.homeGearGlyph}>⚙️</Text>
+            </TouchableOpacity>
           </View>
         </View>
 
-        {/* Map Body */}
-        <ScrollView contentContainerStyle={{ height: MAP_H }} showsVerticalScrollIndicator={false} bounces={false}>
+        <ScrollView
+          style={StyleSheet.absoluteFill}
+          contentContainerStyle={{ height: MAP_H }}
+          showsVerticalScrollIndicator={false}
+          bounces={false}
+        >
           <View style={{ width: MAP_W, height: MAP_H, position: 'relative' }}>
-            <Image fadeDuration={0} source={currentMap.bg} style={{ width: MAP_W, height: MAP_H, position: 'absolute', top: 0, left: 0 }} resizeMode="stretch" />
             {currentMap.points.slice(0, 11).map((pt, idx) => {
               const spotSize = 42;
               const levelId = idx + 1;
@@ -2957,12 +3487,7 @@ export default function GameScreen() {
                     opacity: isUnlocked ? 1 : 0.45,
                   }}
                   onPress={() => {
-                    if (!isUnlocked) return;
-                    resetGame(levelId);
-                    setTimeout(() => {
-                      soundManager.stopBGM();
-                    }, 500);
-                    setScreen('game');
+                    if (isUnlocked) startLevel(levelId);
                   }}
                 >
                   {isCurrentLevel ? (
@@ -2988,66 +3513,185 @@ export default function GameScreen() {
           </View>
         </ScrollView>
 
-        {/* Bottom Nav */}
-        <View style={{ position: 'absolute', bottom: 12, left: 18, right: 18, height: 64, backgroundColor: 'rgba(25, 15, 35, 0.95)', borderRadius: 30, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', borderWidth: 2, borderColor: 'rgba(255, 255, 255, 0.2)', zIndex: 9999 }}>
-          <TouchableOpacity style={{ alignItems: 'center', justifyContent: 'center', flex: 1 }} onPress={() => setActiveModal('shop')}>
-            <View style={{ width: 42, height: 42, borderRadius: 21, backgroundColor: '#FF85A1', justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#FFF' }}>
-              <Text style={{ fontSize: 20 }}>🛍️</Text>
+        <View
+          style={[
+            styles.homeDock,
+            { bottom: Platform.OS === 'ios' ? 34 : 24 },
+          ]}
+        >
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => setActiveModal('shop')}
+            style={styles.homeDockItem}
+          >
+            <View style={[styles.homeDockIcon, styles.shopDockIcon]}>
+              <Text style={styles.homeDockEmoji}>🛍️</Text>
             </View>
-            <Text style={{ color: '#FFF', fontSize: 10, fontWeight: 'bold', marginTop: 2 }}>Shop</Text>
+            <Text style={styles.homeDockLabel}>Shop</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={{ alignItems: 'center', justifyContent: 'center', flex: 1, marginTop: -18 }}>
-            <View style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: '#06D6A0', justifyContent: 'center', alignItems: 'center', borderWidth: 2.5, borderColor: '#FFF' }}>
-              <Text style={{ fontSize: 25 }}>🏠</Text>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityState={{ selected: true }}
+            style={[styles.homeDockItem, styles.homeDockItemActive]}
+          >
+            <View style={[styles.homeDockIcon, styles.homeDockIconActive]}>
+              <Text style={styles.homeDockEmoji}>🏰</Text>
             </View>
-            <Text style={{ color: '#06D6A0', fontSize: 11, fontWeight: 'bold', marginTop: 2 }}>Home</Text>
+            <Text style={[styles.homeDockLabel, styles.homeDockLabelActive]}>Home</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel="Earn boosters by watching rewarded ads"
             disabled={!inventoryLoaded}
-            style={{ alignItems: 'center', justifyContent: 'center', flex: 1, opacity: inventoryLoaded ? 1 : 0.55 }}
+            style={[styles.homeDockItem, { opacity: inventoryLoaded ? 1 : 0.55 }]}
             onPress={() => {
+              rewardedAdPurposeRef.current = 'milestone';
               setRewardToast(null);
               setActiveModal('earn');
             }}
           >
-            <View style={{ position: 'relative' }}>
-              <View style={{ width: 42, height: 42, borderRadius: 21, backgroundColor: '#FFB703', justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#FFF' }}>
-                <Text style={{ fontSize: 20 }}>🎬</Text>
+            <View style={styles.earnDockIconWrap}>
+              <View style={[styles.homeDockIcon, styles.earnDockIcon]}>
+                <Text style={styles.homeDockEmoji}>🎬</Text>
               </View>
-              <View style={{ position: 'absolute', top: -6, right: -10, backgroundColor: '#FF3366', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 6, borderWidth: 1, borderColor: '#FFF' }}>
-                <Text style={{ color: '#FFF', fontSize: 8, fontWeight: '900' }}>FREE</Text>
-              </View>
+              <View style={styles.freeRibbon}><Text style={styles.freeRibbonText}>FREE</Text></View>
             </View>
-            <Text style={{ color: '#FFF', fontSize: 10, fontWeight: 'bold', marginTop: 2 }}>Earn</Text>
+            <Text style={styles.homeDockLabel}>Earn</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Shop Modal */}
-        <Modal visible={activeModal === 'shop'} transparent animationType="slide">
-          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
-            <View style={{ width: '100%', maxWidth: 340, backgroundColor: '#2B1A3D', borderRadius: 24, padding: 20, borderWidth: 2, borderColor: '#FF85A1' }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                <Text style={{ color: '#FFBE0B', fontSize: 18, fontWeight: 'bold' }}>🛍️ Candy Store</Text>
-                <TouchableOpacity onPress={() => setActiveModal(null)}>
-                  <Text style={{ color: '#FFF', fontSize: 22, fontWeight: 'bold' }}>✕</Text>
+        <Modal
+          visible={activeModal === 'shop'}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setActiveModal(null)}
+        >
+          <View style={styles.homeModalBackdrop}>
+            <Pressable onPress={() => setActiveModal(null)} style={StyleSheet.absoluteFill} />
+            <View style={styles.homeModalCard}>
+              <View pointerEvents="none" style={styles.homeModalShine} />
+              <View style={styles.homeModalHeader}>
+                <Text style={styles.homeModalTitle}>🛍️ BOOSTER SHOP</Text>
+                <TouchableOpacity style={styles.homeModalClose} onPress={() => setActiveModal(null)}>
+                  <Text style={styles.homeModalCloseText}>×</Text>
                 </TouchableOpacity>
               </View>
-              <View style={{ backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 12, padding: 12, marginBottom: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ color: '#FFF', fontWeight: 'bold' }}>Pouch of Coins (+100)</Text>
-                <TouchableOpacity style={{ backgroundColor: '#FF3366', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 }} onPress={() => alert('🔒 Locked')}>
-                  <Text style={{ color: '#FFF', fontWeight: 'bold' }}>₹49</Text>
+              <Text style={styles.homeModalSubtitle}>Your coins: 🪙 {coins}</Text>
+              {([
+                { id: 'bomb', label: 'Bomb Booster', price: 30, icon: '💣' },
+                { id: 'hammer', label: 'Hammer Booster', price: 25, icon: '🔨' },
+                { id: 'colorBomb', label: 'Color Bomb', price: 45, icon: '🌈' },
+              ] as const).map((item) => (
+                <View key={item.id} style={styles.shopItem}>
+                  <View style={styles.shopItemIcon}><Text style={styles.shopItemEmoji}>{item.icon}</Text></View>
+                  <View style={styles.shopItemDetails}>
+                    <Text style={styles.shopItemName}>{item.label}</Text>
+                    <Text style={styles.shopItemOwned}>Owned: {boosterCounts[item.id]}</Text>
+                  </View>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Buy one ${item.label} for ${item.price} coins`}
+                    disabled={!inventoryLoaded}
+                    onPress={() => { void buyShopBooster(item.id, item.price); }}
+                    style={styles.shopBuyButton}
+                  >
+                    <Text style={styles.shopBuyText}>🪙 {item.price}</Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          </View>
+        </Modal>
+
+        <Modal
+          visible={activeModal === 'lives'}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setActiveModal(null)}
+        >
+          <View style={styles.homeModalBackdrop}>
+            <Pressable onPress={() => setActiveModal(null)} style={StyleSheet.absoluteFill} />
+            <View style={styles.homeModalCard}>
+              <View pointerEvents="none" style={styles.homeModalShine} />
+              <View style={styles.homeModalHeader}>
+                <Text style={styles.homeModalTitle}>❤️ EXTRA LIVES</Text>
+                <TouchableOpacity style={styles.homeModalClose} onPress={() => setActiveModal(null)}>
+                  <Text style={styles.homeModalCloseText}>×</Text>
                 </TouchableOpacity>
               </View>
-              <View style={{ backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 12, padding: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ color: '#FFF', fontWeight: 'bold' }}>Sack of Coins (+500)</Text>
-                <TouchableOpacity style={{ backgroundColor: '#06D6A0', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 }} onPress={() => alert('🔒 Locked')}>
-                  <Text style={{ color: '#000', fontWeight: 'bold' }}>₹199</Text>
+              <Text style={styles.livesModalCount}>{'❤️'.repeat(lives)}{'🤍'.repeat(MAX_LIVES - lives)}</Text>
+              <Text style={styles.homeModalSubtitle}>
+                {lives >= MAX_LIVES
+                  ? 'You have full lives!'
+                  : `Next life in ${String(Math.floor(lifeCountdown / 60)).padStart(2, '0')}:${String(lifeCountdown % 60).padStart(2, '0')}`}
+              </Text>
+              {lives < MAX_LIVES ? (
+                <>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    disabled={!inventoryLoaded || !livesLoaded}
+                    onPress={() => { void refillLivesWithCoins(); }}
+                    style={styles.lifeRefillButton}
+                  >
+                    <Text style={styles.lifeRefillButtonText}>REFILL ALL — 🪙 50</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    disabled={!rewardedAdLoaded || rewardedAdShowing}
+                    onPress={watchAdForLives}
+                    style={[styles.rewardWatchButton, (!rewardedAdLoaded || rewardedAdShowing) && styles.rewardWatchButtonDisabled]}
+                  >
+                    <View pointerEvents="none" style={styles.rewardWatchGloss} />
+                    <Text style={styles.rewardWatchIcon}>▶</Text>
+                    <Text style={styles.rewardWatchText}>
+                      {rewardedAdShowing
+                        ? 'Ad in progress...'
+                        : rewardedAdLoaded
+                          ? 'Watch Ad for +1 Life'
+                          : rewardedAdLoading
+                            ? 'Loading Ad...'
+                            : 'Ad unavailable'}
+                    </Text>
+                  </TouchableOpacity>
+                  {rewardedAdError ? <Text style={styles.rewardAdError}>{rewardedAdError}</Text> : null}
+                  {rewardedAdError && rewardedAdRef.current ? (
+                    <TouchableOpacity onPress={retryRewardedAdLoad} style={styles.rewardRetryButton}>
+                      <Text style={styles.rewardRetryText}>Try Again</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              ) : null}
+              {rewardToast ? <Text style={styles.livesRewardToast}>{rewardToast}</Text> : null}
+            </View>
+          </View>
+        </Modal>
+
+        <Modal
+          visible={activeModal === 'settings'}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setActiveModal(null)}
+        >
+          <View style={styles.homeModalBackdrop}>
+            <Pressable onPress={() => setActiveModal(null)} style={StyleSheet.absoluteFill} />
+            <View style={styles.homeModalCard}>
+              <View pointerEvents="none" style={styles.homeModalShine} />
+              <View style={styles.homeModalHeader}>
+                <Text style={styles.homeModalTitle}>⚙️ SETTINGS</Text>
+                <TouchableOpacity style={styles.homeModalClose} onPress={() => setActiveModal(null)}>
+                  <Text style={styles.homeModalCloseText}>×</Text>
                 </TouchableOpacity>
               </View>
+              <TouchableOpacity style={styles.settingsRow} onPress={() => { void handleMusicToggle(); }}>
+                <Text style={styles.settingsRowText}>Music</Text>
+                <Text style={styles.settingsRowValue}>{musicMuted ? 'OFF' : 'ON'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.settingsRow} onPress={handleSfxToggle}>
+                <Text style={styles.settingsRowText}>Sound effects</Text>
+                <Text style={styles.settingsRowValue}>{sfxVolume > 0 ? 'ON' : 'OFF'}</Text>
+              </TouchableOpacity>
             </View>
           </View>
         </Modal>
@@ -3109,7 +3753,9 @@ export default function GameScreen() {
                   </View>
                 </View>
                 {adRewardMilestones.map((milestone) => {
-                  const claimed = adsWatchedCount >= milestone.count;
+                  const claimed =
+                    adsWatchedCount >= milestone.count ||
+                    (milestone.count === 12 && rewardToast?.includes('Color Bomb') === true);
                   return (
                     <View
                       key={`ad-milestone-${milestone.count}`}
@@ -3158,7 +3804,8 @@ export default function GameScreen() {
                     <Text style={styles.rewardRowText}>
                       {milestone.count} Ads  ·  +1 {milestone.reward}
                     </Text>
-                    {adsWatchedCount >= milestone.count ? (
+                    {(adsWatchedCount >= milestone.count ||
+                      (milestone.count === 12 && rewardToast?.includes('Color Bomb') === true)) ? (
                       <Text style={styles.rewardRowCheck}>✓</Text>
                     ) : null}
                   </View>
@@ -3177,10 +3824,13 @@ export default function GameScreen() {
               ) : null}
               <TouchableOpacity
                 accessibilityRole="button"
-                accessibilityLabel="Watch rewarded ad for one progress"
+                accessibilityLabel="Watch rewarded ad to earn one progress"
                 disabled={!inventoryLoaded || !rewardedAdLoaded || rewardedAdShowing}
                 activeOpacity={0.82}
-                onPress={() => { void showRewardedAd(); }}
+                onPress={() => {
+                  rewardedAdPurposeRef.current = 'milestone';
+                  void showRewardedAd();
+                }}
                 style={[
                   styles.rewardWatchButton,
                   (!inventoryLoaded || !rewardedAdLoaded || rewardedAdShowing) &&
@@ -3193,9 +3843,9 @@ export default function GameScreen() {
                   {rewardedAdShowing
                     ? 'Ad in progress...'
                     : rewardedAdLoaded
-                      ? 'Watch Ad (+1 Progress)'
+                      ? 'Watch Ad (+1)'
                       : rewardedAdLoading || !inventoryLoaded
-                        ? 'Loading rewarded ad...'
+                        ? 'Loading Ad...'
                         : 'Ad unavailable'}
                 </Text>
               </TouchableOpacity>
@@ -3211,7 +3861,7 @@ export default function GameScreen() {
             </View>
           </View>
         </Modal>
-      </SafeAreaView>
+      </View>
     );
   }
     return (
@@ -3272,13 +3922,7 @@ export default function GameScreen() {
               ))}
             </View>
             <View style={styles.centerHudBottom}>
-              <Animated.View
-                ref={targetBadgeRef}
-                style={[
-                  styles.targetPocket,
-                  { transform: [{ scale: targetPulse }] },
-                ]}
-              >
+              <View style={styles.targetPocket}>
                 <View pointerEvents="none" style={styles.pocketGloss} />
                 <Text style={styles.pocketLabel}>TARGET</Text>
                 <Image
@@ -3286,11 +3930,14 @@ export default function GameScreen() {
                   style={styles.targetHudImage}
                   resizeMode="contain"
                 />
-                <View style={styles.targetCountBadge}>
+                <Animated.View
+                  ref={targetBadgeRef}
+                  style={[styles.targetCountBadge, { transform: [{ scale: targetPulse }] }]}
+                >
                   <Text style={[styles.targetHudCount, styles.targetCountOutline]}>{targetCount}</Text>
                   <Text style={styles.targetHudCount}>{targetCount}</Text>
-                </View>
-              </Animated.View>
+                </Animated.View>
+              </View>
 
               <Animated.View
                 style={[styles.scoreMedallion, { transform: [{ scale: scorePulse }] }]}
@@ -3305,22 +3952,16 @@ export default function GameScreen() {
             </View>
           </View>
 
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="Choose mascot avatar"
-            activeOpacity={0.78}
-            onPress={() => setActiveModal('avatars')}
-            style={styles.mascotRing}
-          >
+          <View style={styles.mascotRing}>
             <View style={styles.mascotInner}>
-              <Image
-                source={CANDY_ASSETS[profileAvatar]}
-                style={styles.mascotAvatar}
-                resizeMode="contain"
+              <CandyCharacter
+                size={44}
+                matchSignal={characterMatchSignal}
+                cheerSignal={characterCheerSignal}
               />
             </View>
             <View pointerEvents="none" style={styles.mascotGlint} />
-          </TouchableOpacity>
+          </View>
         </View>
       </View>
 
@@ -3341,7 +3982,7 @@ export default function GameScreen() {
       >
         <View
           ref={boardContainerRef}
-          style={[styles.boardContainer, { width: boardWidth + 10, height: boardHeight + 10 }]}
+          style={[styles.boardContainer, { width: boardWidth + 14, height: boardHeight + 14 }]}
         >
           <View
             style={[styles.board, { width: boardWidth, height: boardHeight }]}
@@ -3832,7 +4473,20 @@ export default function GameScreen() {
             <Text style={styles.resultMessage}>
               {result === 'win' ? 'You cleared every crate!' : `${crateCells.length} crates left. Try again!`}
             </Text>
-            <Pressable onPress={result === 'win' ? nextLevel : () => resetGame(currentLevel)} style={styles.resultPrimary}>
+            <Pressable
+              onPress={() => {
+                if (result === 'win') {
+                  nextLevel();
+                } else if (livesRef.current.count <= 0) {
+                  setResult(null);
+                  setScreen('home');
+                  setActiveModal('lives');
+                } else {
+                  resetGame(currentLevel);
+                }
+              }}
+              style={styles.resultPrimary}
+            >
               <Text style={styles.resultPrimaryText}>
                 {result === 'win'
                   ? currentLevel < GAME_LEVELS.length
@@ -3863,53 +4517,6 @@ export default function GameScreen() {
           </View>
         </View>
       ) : null}
-
-      <Modal
-        visible={activeModal === 'avatars'}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <View style={styles.avatarPickerBackdrop}>
-          <View style={styles.avatarPickerCard}>
-            <View style={styles.avatarPickerHeader}>
-              <Text style={styles.avatarPickerTitle}>Choose your candy avatar</Text>
-              <TouchableOpacity
-                accessibilityRole="button"
-                accessibilityLabel="Close avatar selector"
-                onPress={() => setActiveModal(null)}
-                style={styles.avatarPickerClose}
-              >
-                <Text style={styles.avatarPickerCloseText}>×</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={styles.avatarPickerGrid}>
-              {PROFILE_AVATARS.map((avatar) => (
-                <TouchableOpacity
-                  key={avatar.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Select ${avatar.id.replace('_', ' ')} candy avatar`}
-                  accessibilityState={{ selected: profileAvatar === avatar.id }}
-                  activeOpacity={0.75}
-                  onPress={() => { void handleSelectProfileAvatar(avatar.id); }}
-                  style={[
-                    styles.avatarPickerOption,
-                    profileAvatar === avatar.id && styles.avatarPickerOptionSelected,
-                  ]}
-                >
-                  <View style={[styles.avatarPickerIcon, { backgroundColor: avatar.color }]}>
-                    <Image
-                      source={CANDY_ASSETS[avatar.id]}
-                      style={styles.avatarPickerCandy}
-                      resizeMode="contain"
-                    />
-                  </View>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </View>
-        </View>
-      </Modal>
 
       <Modal
         visible={activeModal === 'settings'}
@@ -4066,34 +4673,75 @@ export default function GameScreen() {
         {targetFlights.map((flight) => {
           const middleX = (flight.startX + flight.targetX) / 2;
           const middleY = Math.min(flight.startY, flight.targetY) - 50;
-          const translateX = flight.progress.interpolate({
-            inputRange: [0, 0.5, 1],
-            outputRange: [flight.startX - 15, middleX - 15, flight.targetX - 15],
-          });
-          const translateY = flight.progress.interpolate({
-            inputRange: [0, 0.5, 1],
-            outputRange: [flight.startY - 15, middleY - 15, flight.targetY - 15],
-          });
           const scale = flight.progress.interpolate({
-            inputRange: [0, 0.65, 1],
-            outputRange: [0.82, 1.08, 0.55],
+            inputRange: [0, 1],
+            outputRange: [0, -0.9],
+          });
+          const popScale = flight.pop.interpolate({
+            inputRange: [0, 1],
+            outputRange: [1, 1.55],
+          });
+          const glowOpacity = flight.pop.interpolate({
+            inputRange: [0, 0.25, 0.75, 1],
+            outputRange: [0, 0.9, 0.8, 0],
+          });
+          const tokenSize = Math.max(30, tileSize * 0.62);
+          const tokenX = flight.progress.interpolate({
+            inputRange: [0, 0.5, 1],
+            outputRange: [
+              flight.startX - tokenSize / 2,
+              middleX - tokenSize / 2,
+              flight.targetX - tokenSize / 2,
+            ],
+          });
+          const tokenY = flight.progress.interpolate({
+            inputRange: [0, 0.5, 1],
+            outputRange: [
+              flight.startY - tokenSize / 2,
+              middleY - tokenSize / 2,
+              flight.targetY - tokenSize / 2,
+            ],
           });
 
           return (
-            <Animated.Image
-              key={flight.id}
-              source={flight.source}
-              resizeMode="contain"
-              style={{
-                position: 'absolute',
-                left: 0,
-                top: 0,
-                width: 30,
-                height: 30,
-                zIndex: 600,
-                transform: [{ translateX }, { translateY }, { scale }],
-              }}
-            />
+            <React.Fragment key={flight.id}>
+              <Animated.View
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  left: -tokenSize * 0.2,
+                  top: -tokenSize * 0.2,
+                  width: tokenSize * 1.4,
+                  height: tokenSize * 1.4,
+                  borderRadius: tokenSize,
+                  backgroundColor: '#FFF0A8',
+                  opacity: glowOpacity,
+                  zIndex: 599,
+                  transform: [
+                    { translateX: tokenX },
+                    { translateY: tokenY },
+                    { scale: flight.pop.interpolate({ inputRange: [0, 1], outputRange: [0.75, 1.2] }) },
+                  ],
+                }}
+              />
+              <Animated.Image
+                source={flight.source}
+                resizeMode="contain"
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  top: 0,
+                  width: tokenSize,
+                  height: tokenSize,
+                  zIndex: 600,
+                  transform: [
+                    { translateX: tokenX },
+                    { translateY: tokenY },
+                    { scale: Animated.add(popScale, scale) },
+                  ],
+                }}
+              />
+            </React.Fragment>
           );
         })}
       </View>
@@ -4463,6 +5111,452 @@ export default function GameScreen() {
 const styles = StyleSheet.create({
   cellBurst: { transform: [{ scale: 1.18 }], opacity: 0.85 },
   gameContainer: { flex: 1, backgroundColor: '#42C9F5' },
+  characterGlow: {
+    position: 'absolute',
+    backgroundColor: '#FFF1A3',
+    shadowColor: '#FFE76B',
+    shadowOpacity: 0.9,
+    shadowRadius: 10,
+    elevation: 8,
+  },
+  characterHead: { alignItems: 'center', justifyContent: 'center' },
+  characterFace: {
+    position: 'absolute',
+    alignItems: 'center',
+    backgroundColor: '#FFC982',
+    borderWidth: 2,
+    borderColor: '#FFF0BA',
+    shadowColor: '#A55261',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.4,
+    shadowRadius: 2,
+    elevation: 4,
+  },
+  characterHair: {
+    position: 'absolute',
+    left: '28%',
+    borderRadius: 12,
+    backgroundColor: '#A83D66',
+    transform: [{ rotate: '-12deg' }],
+  },
+  characterHairDot: {
+    position: 'absolute',
+    backgroundColor: '#F1789E',
+    borderWidth: 1,
+    borderColor: '#FFE8A7',
+  },
+  characterEyeRow: { position: 'absolute', flexDirection: 'row', alignItems: 'center' },
+  characterEye: {
+    alignItems: 'flex-end',
+    justifyContent: 'flex-start',
+    backgroundColor: '#4C2940',
+    overflow: 'hidden',
+  },
+  characterEyeGlint: { margin: 1, backgroundColor: '#FFFFFF' },
+  characterCheek: { position: 'absolute', backgroundColor: '#F77991', opacity: 0.75 },
+  characterCheekLeft: { left: '17%' },
+  characterCheekRight: { right: '17%' },
+  characterSmile: {
+    position: 'absolute',
+    borderBottomWidth: 2.5,
+    borderBottomColor: '#9B3D55',
+    borderLeftWidth: 1,
+    borderLeftColor: '#9B3D55',
+    borderRightWidth: 1,
+    borderRightColor: '#9B3D55',
+  },
+  characterSparkle: {
+    position: 'absolute',
+    color: '#FFF6A9',
+    fontWeight: '900',
+    textShadowColor: '#E48AB2',
+    textShadowRadius: 4,
+  },
+  homeScreen: { flex: 1, overflow: 'hidden', backgroundColor: '#F6AFCB' },
+  homeHeader: {
+    position: 'absolute',
+    left: 9,
+    right: 9,
+    height: 66,
+    zIndex: 30,
+    elevation: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 8,
+    borderRadius: 28,
+    borderWidth: 3,
+    borderColor: '#FFE6A2',
+    backgroundColor: '#F48DB9',
+    shadowColor: '#A33266',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.42,
+    shadowRadius: 7,
+  },
+  homeHeaderGloss: {
+    position: 'absolute',
+    top: 3,
+    left: 13,
+    right: 13,
+    height: 17,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.42)',
+  },
+  homeHeaderStripeLayer: {
+    ...StyleSheet.absoluteFillObject,
+    overflow: 'hidden',
+    borderRadius: 24,
+  },
+  homeHeaderStripe: {
+    position: 'absolute',
+    top: -12,
+    width: 10,
+    height: 90,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    transform: [{ rotate: '24deg' }],
+  },
+  inviteButton: {
+    width: 74,
+    height: 43,
+    zIndex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 3,
+    borderRadius: 17,
+    borderWidth: 2,
+    borderColor: '#FFF0BA',
+    backgroundColor: '#E95291',
+    shadowColor: '#A62A60',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.45,
+    shadowRadius: 3,
+    elevation: 4,
+  },
+  inviteIcon: { fontSize: 16 },
+  inviteText: {
+    color: '#FFFDF3',
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.3,
+    textShadowColor: '#A63264',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
+  },
+  homeAvatarBadge: {
+    position: 'absolute',
+    left: '50%',
+    top: 3,
+    width: 56,
+    height: 56,
+    marginLeft: -28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 3,
+  },
+  homeAvatarFrame: {
+    width: 51,
+    height: 51,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 3,
+    borderColor: '#FFE9A6',
+    backgroundColor: '#FFF2D6',
+    shadowColor: '#963052',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.45,
+    shadowRadius: 3,
+    elevation: 5,
+  },
+  homeLevelBadge: {
+    position: 'absolute',
+    right: -1,
+    bottom: -1,
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: '#FFF1B6',
+    backgroundColor: '#62C95E',
+    elevation: 4,
+  },
+  homeLevelBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '900' },
+  homeHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    zIndex: 1,
+  },
+  homeStatusPill: {
+    width: 53,
+    height: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    borderRadius: 17,
+    borderWidth: 1.5,
+    borderColor: '#FFE9A8',
+    backgroundColor: '#FFF5E7',
+    shadowColor: '#9E375D',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.32,
+    shadowRadius: 2,
+    elevation: 3,
+  },
+  homePillIcon: { fontSize: 13 },
+  homePillValue: {
+    color: '#853157',
+    fontSize: 12,
+    fontWeight: '900',
+    textAlign: 'center',
+    lineHeight: 14,
+  },
+  homePillTag: {
+    color: '#A3496C',
+    fontSize: 6,
+    fontWeight: '900',
+    textAlign: 'center',
+    lineHeight: 8,
+  },
+  homeGearButton: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 18,
+    borderWidth: 2,
+    borderColor: '#FFF0B7',
+    backgroundColor: '#E96C9C',
+    elevation: 4,
+  },
+  homeGearGlyph: { fontSize: 18 },
+  homeDock: {
+    position: 'absolute',
+    left: 18,
+    right: 18,
+    height: 86,
+    zIndex: 30,
+    elevation: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingHorizontal: 10,
+    paddingTop: 7,
+    borderRadius: 32,
+    borderWidth: 3,
+    borderColor: '#FFE9A8',
+    backgroundColor: 'rgba(248, 169, 203, 0.96)',
+    shadowColor: '#8D315A',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.43,
+    shadowRadius: 7,
+  },
+  homeDockItem: {
+    flex: 1,
+    height: 72,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 1,
+  },
+  homeDockItemActive: { marginTop: -13 },
+  homeDockIcon: {
+    width: 46,
+    height: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 23,
+    borderWidth: 2.5,
+    borderColor: '#FFF4C7',
+    shadowColor: '#792A51',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.43,
+    shadowRadius: 3,
+    elevation: 5,
+  },
+  shopDockIcon: { backgroundColor: '#B65DD1' },
+  homeDockIconActive: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    borderColor: '#FFEFAC',
+    backgroundColor: '#54C969',
+    borderWidth: 3,
+  },
+  earnDockIcon: { backgroundColor: '#FFB62E' },
+  homeDockEmoji: { fontSize: 23 },
+  homeDockLabel: {
+    color: '#FFFDF5',
+    fontSize: 11,
+    fontWeight: '900',
+    textShadowColor: '#984266',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
+  },
+  homeDockLabelActive: { color: '#FFF4AE', fontSize: 12 },
+  earnDockIconWrap: { position: 'relative' },
+  freeRibbon: {
+    position: 'absolute',
+    top: -4,
+    right: -15,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: '#FFF6D6',
+    backgroundColor: '#F74766',
+    transform: [{ rotate: '8deg' }],
+  },
+  freeRibbonText: { color: '#FFFFFF', fontSize: 7, fontWeight: '900' },
+  homeModalBackdrop: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 18,
+    backgroundColor: 'rgba(40, 13, 36, 0.74)',
+  },
+  homeModalCard: {
+    width: '100%',
+    maxWidth: 360,
+    padding: 20,
+    borderRadius: 27,
+    borderWidth: 4,
+    borderColor: '#FFF0B6',
+    backgroundColor: '#F58EB7',
+    shadowColor: '#37102E',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.5,
+    shadowRadius: 16,
+    elevation: 20,
+    overflow: 'hidden',
+  },
+  homeModalShine: {
+    position: 'absolute',
+    top: 4,
+    left: 14,
+    right: 14,
+    height: 54,
+    borderRadius: 26,
+    backgroundColor: 'rgba(255,255,255,0.24)',
+  },
+  homeModalHeader: {
+    minHeight: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  homeModalTitle: {
+    color: '#FFFDF1',
+    fontSize: 18,
+    fontWeight: '900',
+    letterSpacing: 0.7,
+    textShadowColor: '#9B2F5A',
+    textShadowOffset: { width: 0, height: 2 },
+    textShadowRadius: 3,
+  },
+  homeModalClose: {
+    position: 'absolute',
+    right: -4,
+    top: -4,
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 18,
+    borderWidth: 2,
+    borderColor: '#FFF0B8',
+    backgroundColor: '#E84979',
+    elevation: 5,
+  },
+  homeModalCloseText: { color: '#FFFFFF', fontSize: 25, lineHeight: 28, fontWeight: '900' },
+  homeModalSubtitle: {
+    marginBottom: 12,
+    color: '#782F55',
+    fontSize: 14,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  shopItem: {
+    minHeight: 62,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 9,
+    marginTop: 8,
+    borderRadius: 17,
+    borderWidth: 1.5,
+    borderColor: '#FFF5DB',
+    backgroundColor: 'rgba(255,249,230,0.91)',
+  },
+  shopItemIcon: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 20,
+    backgroundColor: '#FAD0E2',
+  },
+  shopItemEmoji: { fontSize: 23 },
+  shopItemDetails: { flex: 1, paddingLeft: 9 },
+  shopItemName: { color: '#793052', fontSize: 13, fontWeight: '900' },
+  shopItemOwned: { color: '#A05273', fontSize: 10, fontWeight: '700' },
+  shopBuyButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: 14,
+    borderWidth: 2,
+    borderColor: '#FFF3B5',
+    backgroundColor: '#58BF59',
+    elevation: 4,
+  },
+  shopBuyText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '900',
+    textShadowColor: '#347A35',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
+  },
+  livesModalCount: { marginVertical: 8, fontSize: 25, textAlign: 'center' },
+  lifeRefillButton: {
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 9,
+    borderRadius: 16,
+    borderWidth: 2.5,
+    borderColor: '#FFF2B3',
+    backgroundColor: '#E95C8B',
+    elevation: 5,
+  },
+  lifeRefillButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '900' },
+  livesRewardToast: {
+    marginTop: 9,
+    padding: 9,
+    borderRadius: 12,
+    color: '#FFFFFF',
+    backgroundColor: '#32974A',
+    fontSize: 12,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  settingsRow: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 13,
+    marginTop: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#FFF5DB',
+    backgroundColor: 'rgba(255,249,230,0.91)',
+  },
+  settingsRowText: { color: '#793052', fontSize: 14, fontWeight: '900' },
+  settingsRowValue: { color: '#368D47', fontSize: 12, fontWeight: '900' },
   rewardBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(25, 10, 32, 0.76)',
@@ -4999,7 +6093,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
   },
-  mascotAvatar: { width: 43, height: 43 },
   mascotGlint: {
     position: 'absolute',
     top: 5,
@@ -5010,91 +6103,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.58)',
     transform: [{ rotate: '-22deg' }],
   },
-  avatarPickerBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(18,12,24,0.72)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 18,
-  },
-  avatarPickerCard: {
-    width: '86%',
-    maxWidth: 350,
-    borderRadius: 24,
-    borderWidth: 4,
-    borderColor: '#FFE7A3',
-    backgroundColor: '#FFF0D7',
-    padding: 16,
-    shadowColor: '#16091A',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.5,
-    shadowRadius: 13,
-    elevation: 22,
-  },
-  avatarPickerHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  avatarPickerTitle: {
-    color: '#A92C63',
-    fontSize: 17,
-    fontWeight: '900',
-    textShadowColor: '#FFFFFF',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 2,
-  },
-  avatarPickerClose: {
-    width: 32,
-    height: 32,
-    borderRadius: 17,
-    borderWidth: 2,
-    borderColor: '#FFF0D4',
-    backgroundColor: '#E83979',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarPickerCloseText: { color: '#FFFFFF', fontSize: 23, lineHeight: 25, fontWeight: '900', marginTop: -2 },
-  avatarPickerGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: 10,
-  },
-  avatarPickerOption: {
-    width: 58,
-    height: 58,
-    borderRadius: 30,
-    borderWidth: 3,
-    borderColor: '#E7B7B7',
-    backgroundColor: '#F6D6D1',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#9E4859',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 3,
-    elevation: 4,
-  },
-  avatarPickerOptionSelected: {
-    borderColor: '#F7BE35',
-    backgroundColor: '#FFF5CB',
-    shadowColor: '#B36C22',
-    shadowOpacity: 0.5,
-    shadowRadius: 5,
-    elevation: 8,
-  },
-  avatarPickerIcon: {
-    width: 43,
-    height: 43,
-    borderRadius: 22,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarPickerCandy: { width: 36, height: 36 },
   settingsGearButton: {
     position: 'absolute',
     left: 7,

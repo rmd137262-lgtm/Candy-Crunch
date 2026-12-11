@@ -70,7 +70,6 @@
         "react-native-google-mobile-ads",
         {
           "androidAppId": "ca-app-pub-8747629647202579~4823880981",
-          "iosAppId": "ca-app-pub-3940256099942544~1458002511",
           "userTrackingUsageDescription": "Used to show you more relevant ads."
         }
       ],

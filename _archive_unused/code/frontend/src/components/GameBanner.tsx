@@ -1,10 +1,12 @@
 import React, { Component, ReactNode } from "react";
 import Constants, { ExecutionEnvironment } from "expo-constants";
 import { Platform, View } from "react-native";
-import { BannerAd, BannerAdSize, TestIds } from "react-native-google-mobile-ads";
+import { BannerAd, BannerAdSize } from "react-native-google-mobile-ads";
 
-const enabled = Constants.executionEnvironment !== ExecutionEnvironment.StoreClient;
 const ANDROID_BANNER = "ca-app-pub-8747629647202579/2054247419";
+const enabled =
+  Platform.OS === "android" &&
+  Constants.executionEnvironment !== ExecutionEnvironment.StoreClient;
 
 class BannerErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
   constructor(props: { children: ReactNode }) {
@@ -16,7 +18,9 @@ class BannerErrorBoundary extends Component<{ children: ReactNode }, { hasError:
     return { hasError: true };
   }
 
-  componentDidCatch() {}
+  componentDidCatch(error: Error) {
+    console.error("Banner ad rendering failed:", error);
+  }
 
   render() {
     if (this.state.hasError) return null;
@@ -27,9 +31,7 @@ class BannerErrorBoundary extends Component<{ children: ReactNode }, { hasError:
 export default function GameBanner() {
   if (!enabled) return null;
 
-  const unitId = __DEV__
-    ? TestIds.BANNER
-    : Platform.select({ android: ANDROID_BANNER, default: TestIds.BANNER });
+  const unitId = Platform.OS === "android" ? ANDROID_BANNER : null;
 
   if (!unitId) return null;
 
@@ -40,7 +42,7 @@ export default function GameBanner() {
           unitId={unitId}
           size={BannerAdSize.ANCHORED_ADAPTIVE_BANNER}
           requestOptions={{ requestNonPersonalizedAdsOnly: true }}
-          onAdFailedToLoad={() => {}}
+          onAdFailedToLoad={(error) => console.error("Banner ad failed to load:", error)}
         />
       </View>
     </BannerErrorBoundary>

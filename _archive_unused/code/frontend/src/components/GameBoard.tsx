@@ -18,6 +18,12 @@ import { BoosterType, BoardCoord, MatchEngine, Tile } from '../game/engine';
 import { LEVELS_CONFIG, LevelTarget } from '../game/levels';
 import { gameState } from '../game/gameState';
 import { soundManager } from '../game/soundManager';
+import {
+  getRewardedAdStatus,
+  initAds,
+  showRewardedAdForExtraMoves,
+  subscribeRewardedAdStatus,
+} from '../ads/ads';
 
 type StarterBooster = Exclude<BoosterType, 'extraMoves'>;
 
@@ -71,6 +77,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const [showResult, setShowResult] = useState(false);
   const [outOfMoves, setOutOfMoves] = useState(false);
   const [showInGameShop, setShowInGameShop] = useState(false);
+  const [rewardedAdStatus, setRewardedAdStatus] = useState(getRewardedAdStatus);
 
   const handleBuyExtraMovesWithCoins = () => {
     if (gameState.coins >= 20) {
@@ -85,12 +92,15 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     }
   };
 
-  const handleAdExtraMoves = () => {
-    engine.movesRemaining += 3;
-    completionHandled.current = false;
-    setOutOfMoves(false);
-    updatePlayer();
-    setToast('Watched Ad: +3 Extra Moves added!');
+  const handleAdExtraMoves = async () => {
+    const started = await showRewardedAdForExtraMoves(() => {
+      engine.movesRemaining += 3;
+      completionHandled.current = false;
+      setOutOfMoves(false);
+      updatePlayer();
+      setToast('Reward earned: +3 extra moves!');
+    });
+    if (!started) setToast('A rewarded ad is not available yet. Please try again.');
   };
   const [starsEarned, setStarsEarned] = useState(1);
   const completionHandled = useRef(false);
@@ -113,6 +123,14 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   useEffect(() => {
     soundManager.playBGM();
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeRewardedAdStatus(setRewardedAdStatus);
+    void initAds().catch((error) => {
+      console.error('Failed to initialize ads for the archived game screen:', error);
+    });
+    return unsubscribe;
   }, []);
 
   const showFeedback = (message: string) => {
@@ -312,10 +330,19 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
             {/* WATCH AD FOR MOVES */}
             <Pressable
-              onPress={handleAdExtraMoves}
-              style={{ backgroundColor: '#FFB703', width: '100%', paddingVertical: 12, borderRadius: 14, alignItems: 'center', marginBottom: 10 }}
+              disabled={!rewardedAdStatus.loaded || rewardedAdStatus.showing || rewardedAdStatus.loading}
+              onPress={() => { void handleAdExtraMoves(); }}
+              style={{ backgroundColor: '#FFB703', width: '100%', paddingVertical: 12, borderRadius: 14, alignItems: 'center', marginBottom: 10, opacity: rewardedAdStatus.loaded ? 1 : 0.6 }}
             >
-              <Text style={{ color: '#000', fontWeight: 'bold', fontSize: 14 }}>🎬 Watch Ad (+3 Moves)</Text>
+              <Text style={{ color: '#000', fontWeight: 'bold', fontSize: 14 }}>
+                {rewardedAdStatus.showing
+                  ? 'Ad in progress...'
+                  : rewardedAdStatus.loaded
+                    ? '🎬 Watch Ad (+3 Moves)'
+                    : rewardedAdStatus.loading
+                      ? 'Loading Ad...'
+                      : 'Ad unavailable'}
+              </Text>
             </Pressable>
 
             {/* OPEN SHOP DIRECTLY */}
