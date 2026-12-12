@@ -3296,7 +3296,7 @@ export default function GameScreen() {
         <StatusBar barStyle="dark-content" translucent backgroundColor="transparent" />
         <Image
           source={currentMap.bg}
-          style={StyleSheet.absoluteFillObject}
+          style={[StyleSheet.absoluteFillObject, { width: '100%', height: '100%' }]}
           resizeMode="stretch"
           fadeDuration={0}
         />
@@ -6383,7 +6383,7 @@ const styles = StyleSheet.create({
     shadowRadius: 3,
     elevation: 6,
   },
-  gameField: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  gameField: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingBottom:55 },
   boardContainer: {
     backgroundColor: '#087BCC',
     borderRadius: 18,

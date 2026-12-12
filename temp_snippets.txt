@@ -1,0 +1,134 @@
+--- BOARD JSX ---
+ styles.boardContainer, { width: boardWidth + 14, height: boardHeight + 14 }]}
+        >
+          <View
+            style={[styles.board, { width: boardWidth, height: boardHeight }]}
+            // @ts-ignore
+            onPointerMove={Platform.OS === 'web' ? handlePointerMove : undefined}
+            onTouchMove={Platform.OS === 'web' ? handlePointerMove : undefined}
+            onPointerUp={Platform.OS === 'web' ? handlePointerUp : undefined}
+            onTouchEnd={Platform.OS === 'web' ? handlePointerUp : undefined}
+          >
+            {/* Real Flying Shards that Scatter and Drop (Tukde hokar bikharne wala effect) */}
+            {shards.map((particle) => (
+              <Animated.View
+                key={particle.id}
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  left: particle.x,
+                  top: particle.y,
+                  width: particle.size,
+                  height: particle.size * 0.7,
+                  borderRadius: 2,
+                  backgroundColor: particle.color,
+                  opacity: particle.progress.interpolate({
+                    inputRange: [0, 0.72, 1],
+                    outputRange: [1, 0.92, 0],
+                  }),
+                  transform: [
+                    {
+                      translateX: particle.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0, particle.dx],
+                      }),
+                    },
+                    {
+                      translateY: particle.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0, particle.dy],
+                      }),
+                    },
+                    {
+                      rotate: particle.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: ['0deg', `${particle.rotation}deg`],
+                      }),
+                    },
+                  ],
+                  zIndex: 999999,
+                  elevation: 99,
+                }}
+              />
+            ))}
+
+            {candyShatterChunks.map((chunk) => ( 
+--- GRAVITY ---
+ const applyGravityAndFill = (
+  currentBoard: string[],
+  matchedIndices: number[],
+  remainingMoves: number,
+  specialCreations: { index: number; type: string }[] = [],
+  directCrateHits: number[] = [],
+  suppressAdjacentCrateHits = false,
+  skipMatchedBurst = false,
+  shatterMatchedCandies = false,
+) => {
+  isAnimatingRef.current = true;
+  soundManager.playPop();
+  setMatchedIndicesState(matchedIndices);
+
+  if (matchedIndices.length > 0) {
+    if (shatterMatchedCandies) {
+      setShatteringIndices(matchedIndices);
+      triggerCandyShatter(matchedIndices, currentBoard);
+    } else {
+      setShatteringIndices([]);
+      if (!skipMatchedBurst) triggerBoardBurst(matchedIndices, false);
+    }
+    addScore(matchedIndices.length * 60);
+  }
+
+  Animated.delay(220).start(() => {
+    setMatchedIndicesState([]);
+    if (shatterMatchedCandies) setShatteringIndices([]);
+    soundManager.playPop();
+
+    const newBoard = [...currentBoard];
+    const newCandyIds = [...candyIdsRef.current];
+    const sourceRows: (number | undefined)[] = newBoard.map((_, index) =>
+      newCandyIds[index] ? Math.floor(index / COLS) : undefined,
+    );
+    const remainingCrates = new Set(crateRef.current);
+    const brokenCrateList: number[] = [];
+
+    directCrateHits.forEach((index) => {
+      if (remainingCrates.delete(index)) {
+        brokenCrateList.push(index);
+      }
+    });
+
+    // Match hui candies ko hatana & neighbor crates check
+    matchedIndices.forEach((idx) => {
+      newBoard[idx] = '';
+      newCandyIds[idx] = '';
+      sourceRows[idx] = undefined;
+
+      if (!suppressAdjacentCrateHits) {
+        const r = Math.floor(idx / COLS);
+        const c = idx % COLS;
+
+        [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].forEach(([nr, nc]) => {
+          if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS) return;
+          const neighbor = nr * COLS + nc;
+
+          if (remainingCrates.has(neighbor)) {
+            brokenCrateList.push(neighbor);
+            remainingCrates.delete(neighbor);
+          }
+        });
+      }
+    });
+
+    // Target collection trigger (Agar aapne target flight function banaya hai)
+    if (brokenCrateList.length > 0) {
+      triggerBoardBurst(brokenCrateList, true);
+      triggerFlyToTarget(brokenCrateList);
+      addScore(brokenCrateList.length * 60);
+    }
+
+    specialCreations.forEach((special) => {
+      newBoard[special.index] = special.type;
+      if (!newCandyIds[special.index]) {
+        newCandyIds[special.index] = createCandyId();
+       
