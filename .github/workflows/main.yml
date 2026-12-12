@@ -1,4 +1,4 @@
-name: Build Candy Crunch APK
+name: Build Candy Crunch AAB
 
 on:
   workflow_dispatch:
@@ -21,14 +21,15 @@ jobs:
           node-version: 22
 
       - name: Install Dependencies
-        run: yarn install
+        run: npm install --legacy-peer-deps
 
       - name: Install EAS CLI
         run: npm install -g eas-cli
 
-      - name: Build APK
+      - name: Build AAB
         run: |
-          npx eas init --account rmd137262 --non-interactive || true
-          npx eas build --platform android --profile preview --non-interactive
+          eas init --non-interactive --force || true
+          eas build --platform android --profile production --non-interactive --no-wait
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          
