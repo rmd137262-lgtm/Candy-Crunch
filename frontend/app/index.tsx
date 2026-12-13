@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   View,
@@ -20,6 +20,7 @@ import {
   Share,
 } from 'react-native';
 import { Audio } from 'expo-av';
+import * as Haptics from 'expo-haptics';
 import {
   createInterstitialAd,
   createRewardedAd,
@@ -29,6 +30,12 @@ import {
   type InterstitialAdHandle,
   type RewardedAdHandle,
 } from '../lib/rewardedAds';
+import {
+  getBoardProfile,
+  getLevelBalance,
+  seededRandom,
+  type BoardProfile,
+} from '../lib/levelBalancer';
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const ZERO_ANIMATION = new Animated.Value(0);
 
@@ -51,7 +58,7 @@ const boardHeight = tileSize * 9;
 const MAP_W = SCREEN_WIDTH;
 const MAP_H = SCREEN_HEIGHT - 85;
 
-const BASE_CANDIES = ['red', 'blue', 'egg', 'star', 'purple_gold'];
+const BASE_CANDIES = ['red', 'blue', 'egg', 'star', 'purple_gold', 'green'];
 
 const CANDY_ASSETS: { [key: string]: any } = {
   red: require('../assets/images/candy_red.png'),
@@ -59,6 +66,7 @@ const CANDY_ASSETS: { [key: string]: any } = {
   egg: require('../assets/images/candy_egg.png'),
   star: require('../assets/images/candy_star.png'),
   purple_gold: require('../assets/images/candy_purple_gold.png'),
+  green: require('../assets/images/candy_egg.png'),
   bomb: require('../assets/images/candy_bomb.png'),
   fish: require('../assets/images/candy_fish_booster.png'),
 };
@@ -79,8 +87,13 @@ type TileInteractionHandlers = {
 type CandyTileProps = {
   index: number;
   item: string;
+  isPlayable: boolean;
+  isFlying: boolean;
+  outerEdges: { top: boolean; right: boolean; bottom: boolean; left: boolean };
+  outerCorners: { topLeft: boolean; topRight: boolean; bottomRight: boolean; bottomLeft: boolean };
   candyId: string;
   isCrate: boolean;
+  crateHitPoints: number;
   crateSource: any;
   isHandSelected: boolean;
   isMatched: boolean;
@@ -99,8 +112,13 @@ const CandyTile = React.memo(
   ({
     index,
     item,
+    isPlayable,
+    isFlying,
+    outerEdges,
+    outerCorners,
     candyId,
     isCrate,
+    crateHitPoints,
     crateSource,
     isHandSelected,
     isMatched,
@@ -113,11 +131,31 @@ const CandyTile = React.memo(
     spinInterpolate,
     panResponder,
     interactionHandlers,
-  }: CandyTileProps) => (
+  }: CandyTileProps) => !isPlayable ? (
+    <View
+      pointerEvents="none"
+      style={[styles.tile, { width: tileSize, height: tileSize, opacity: 0, borderWidth: 0, backgroundColor: 'transparent' }]}
+    />
+  ) : (
     <View
       style={[
         styles.tile,
         { width: tileSize, height: tileSize },
+        {
+          borderTopWidth: outerEdges.top ? 4 : 0.5,
+          borderRightWidth: outerEdges.right ? 4 : 0.5,
+          borderBottomWidth: outerEdges.bottom ? 4 : 0.5,
+          borderLeftWidth: outerEdges.left ? 4 : 0.5,
+          borderTopColor: outerEdges.top ? '#49D2FF' : 'rgba(115, 209, 255, 0.48)',
+          borderRightColor: outerEdges.right ? '#49D2FF' : 'rgba(115, 209, 255, 0.48)',
+          borderBottomColor: outerEdges.bottom ? '#49D2FF' : 'rgba(115, 209, 255, 0.48)',
+          borderLeftColor: outerEdges.left ? '#49D2FF' : 'rgba(115, 209, 255, 0.48)',
+          borderTopLeftRadius: outerCorners.topLeft ? 10 : 0,
+          borderTopRightRadius: outerCorners.topRight ? 10 : 0,
+          borderBottomRightRadius: outerCorners.bottomRight ? 10 : 0,
+          borderBottomLeftRadius: outerCorners.bottomLeft ? 10 : 0,
+          backgroundColor: '#087BCC',
+        },
         Platform.OS === 'web' && ({ touchAction: 'none', userSelect: 'none' } as any),
         isHandSelected && {
           borderWidth: 2,
@@ -144,11 +182,38 @@ const CandyTile = React.memo(
       }
     >
       {isCrate ? (
-        <Image
-          source={crateSource}
-          style={{ width: tileSize * 2.1, height: tileSize * 2.1 }}
-          resizeMode="contain"
-        />
+        <View style={{ width: tileSize, height: tileSize, alignItems: 'center', justifyContent: 'center' }}>
+          <Image
+            source={crateSource}
+            style={{ width: tileSize * 2.1, height: tileSize * 2.1 }}
+            resizeMode="contain"
+          />
+          {crateHitPoints > 1 ? (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: 1,
+                right: 1,
+                minWidth: Math.max(18, tileSize * 0.3),
+                height: Math.max(18, tileSize * 0.3),
+                paddingHorizontal: 3,
+                borderRadius: 12,
+                borderWidth: 2,
+                borderColor: '#FFE7A0',
+                backgroundColor: '#62321E',
+                alignItems: 'center',
+                justifyContent: 'center',
+                zIndex: 2,
+                elevation: 3,
+              }}
+            >
+              <Text style={{ color: '#FFF8DD', fontSize: Math.max(10, tileSize * 0.18), fontWeight: '900' }}>
+                {crateHitPoints}
+              </Text>
+            </View>
+          ) : null}
+        </View>
       ) : item && !isShattering ? (
         <Animated.View
           style={[
@@ -180,23 +245,11 @@ const CandyTile = React.memo(
             },
           ]}
         >
-          {item === 'bomb' || item === 'fish' ? (
-            <Animated.Image
-              source={item === 'fish' ? CANDY_ASSETS.fish : CANDY_ASSETS.bomb}
-              style={[
-                candyImageSize(item),
-                (isDragged || isSwapTarget || isSpinningBomb) && styles.hiddenCandy,
-                item === 'bomb' ? { transform: [{ rotate: spinInterpolate }] } : null,
-              ]}
-              resizeMode="stretch"
-            />
-          ) : (
-            <Image
-              fadeDuration={0}
-              source={CANDY_ASSETS[item as keyof typeof CANDY_ASSETS]}
-              style={candyImageSize(item)}
-              resizeMode="stretch"
-            />
+          {renderCandyAppearance(
+            item,
+            tileSize,
+            isDragged || isSwapTarget || isSpinningBomb || isFlying,
+            spinInterpolate,
           )}
           {impactAnimation ? (
             <Animated.View
@@ -223,8 +276,19 @@ const CandyTile = React.memo(
   (previous, next) =>
     previous.index === next.index &&
     previous.item === next.item &&
+    previous.isPlayable === next.isPlayable &&
+    previous.isFlying === next.isFlying &&
+    previous.outerEdges.top === next.outerEdges.top &&
+    previous.outerEdges.right === next.outerEdges.right &&
+    previous.outerEdges.bottom === next.outerEdges.bottom &&
+    previous.outerEdges.left === next.outerEdges.left &&
+    previous.outerCorners.topLeft === next.outerCorners.topLeft &&
+    previous.outerCorners.topRight === next.outerCorners.topRight &&
+    previous.outerCorners.bottomRight === next.outerCorners.bottomRight &&
+    previous.outerCorners.bottomLeft === next.outerCorners.bottomLeft &&
     previous.candyId === next.candyId &&
     previous.isCrate === next.isCrate &&
+    previous.crateHitPoints === next.crateHitPoints &&
     previous.crateSource === next.crateSource &&
     previous.isHandSelected === next.isHandSelected &&
     previous.isMatched === next.isMatched &&
@@ -246,7 +310,107 @@ const CANDY_PARTICLE_COLORS: { [key: string]: string } = {
   egg: '#00E676',
   star: '#FFEA00',
   purple_gold: '#D500F9',
+  green: '#43D46F',
   bomb: '#FFFFFF',
+};
+
+type CandySpecial = { kind: 'fish' | 'striped_h' | 'striped_v'; color: string };
+
+const getCandySpecial = (item: string): CandySpecial | null => {
+  const [kind, ...colorParts] = item.split('_');
+  if (kind === 'fish') {
+    return { kind: 'fish', color: colorParts.join('_') || 'red' };
+  }
+  if (kind !== 'striped') return null;
+  const [direction, ...stripedColor] = colorParts;
+  if (direction !== 'h' && direction !== 'v') return null;
+  return { kind: direction === 'h' ? 'striped_h' : 'striped_v', color: stripedColor.join('_') };
+};
+
+const getCandyColor = (item: string): string | null => {
+  const special = getCandySpecial(item);
+  if (special) return special.color;
+  return BASE_CANDIES.includes(item) ? item : null;
+};
+
+const isColorSpecial = (item: string) => getCandySpecial(item) !== null;
+
+const renderCandyAppearance = (
+  item: string,
+  size: number,
+  hidden = false,
+  spinInterpolate?: Animated.AnimatedInterpolation<string>,
+) => {
+  const special = getCandySpecial(item);
+  const hiddenStyle = hidden ? styles.hiddenCandy : null;
+  const color = special ? CANDY_PARTICLE_COLORS[special.color] || '#FFFFFF' : undefined;
+
+  if (item === 'bomb') {
+    return (
+      <Animated.Image
+        source={CANDY_ASSETS.bomb}
+        style={[
+          { width: size, height: size },
+          hiddenStyle,
+          spinInterpolate ? { transform: [{ rotate: spinInterpolate }] } : null,
+        ]}
+        resizeMode="stretch"
+      />
+    );
+  }
+  if (special?.kind === 'fish') {
+    return (
+      <View
+        style={[
+          { width: size, height: size },
+          styles.specialCandyGlow,
+          { shadowColor: color, backgroundColor: 'rgba(255,255,255,0.12)' },
+          hiddenStyle,
+        ]}
+      >
+        <Image
+          source={CANDY_ASSETS.fish}
+          style={{ width: size * 0.92, height: size * 0.92, tintColor: color }}
+          resizeMode="contain"
+        />
+      </View>
+    );
+  }
+  if (special?.kind === 'striped_h' || special?.kind === 'striped_v') {
+    const vertical = special.kind === 'striped_v';
+    return (
+      <View style={[{ width: size, height: size }, styles.stripedCandyWrap, hiddenStyle]}>
+        <Image
+          fadeDuration={0}
+          source={CANDY_ASSETS[special.color as keyof typeof CANDY_ASSETS]}
+          style={{ width: size * 0.92, height: size * 0.92 }}
+          resizeMode="stretch"
+        />
+        <View
+          pointerEvents="none"
+          style={[
+            styles.stripedCandyBeam,
+            vertical
+              ? { width: size * 0.16, height: size * 0.82 }
+              : { width: size * 0.82, height: size * 0.16 },
+            { shadowColor: color, backgroundColor: '#FFFFFF' },
+          ]}
+        />
+      </View>
+    );
+  }
+  return (
+    <Image
+      fadeDuration={0}
+      source={CANDY_ASSETS[item as keyof typeof CANDY_ASSETS]}
+      style={[
+        candyImageSize(item),
+        item === 'green' ? { tintColor: CANDY_PARTICLE_COLORS.green } : null,
+        hiddenStyle,
+      ]}
+      resizeMode="stretch"
+    />
+  );
 };
 
 const darkenHexColor = (color: string) => {
@@ -514,6 +678,221 @@ const GAME_LEVELS = [
   }
 ];
 
+type LevelObjective = 'crates' | 'collect' | 'hybrid';
+type GeneratedSpecial = { index: number; type: 'fish' | 'striped_h' | 'striped_v'; color: string };
+type GeneratedLevelConfig = {
+  id: number;
+  rows: number;
+  cols: number;
+  moves: number;
+  crates: number[];
+  reinforcedCrates: number[];
+  targetType: 'crate';
+  objective: LevelObjective;
+  collectionColor: string;
+  collectionTarget: number;
+  preplacedSpecials: GeneratedSpecial[];
+  isHardLevel: boolean;
+};
+
+const createFallbackBoardProfile = (level: number, rows: number, cols: number): BoardProfile => {
+  const mask = Array(rows * cols).fill(1);
+  return {
+    level,
+    rows,
+    cols,
+    mask,
+    activeCellCount: mask.length,
+    cutoutRatio: 0,
+    horizontalMatchLanes: rows,
+    verticalMatchLanes: cols,
+    columnHeights: Array(cols).fill(rows),
+  };
+};
+
+const fallbackBoardProfiles = new Map<string, BoardProfile>();
+const fallbackStartLevels = new Map<string, number>();
+const getAutoBoardProfile = (level: number, rows = 9, cols = 7): BoardProfile => {
+  const dimensionsKey = `${rows}x${cols}`;
+  const fallbackKey = `${rows}x${cols}:level-${level}`;
+  const cachedFallback = fallbackBoardProfiles.get(fallbackKey);
+  if (cachedFallback) return cachedFallback;
+  const fallbackStart = fallbackStartLevels.get(dimensionsKey);
+  if (fallbackStart !== undefined && level >= fallbackStart) {
+    const fallback = createFallbackBoardProfile(level, rows, cols);
+    fallbackBoardProfiles.set(fallbackKey, fallback);
+    return fallback;
+  }
+  try {
+    return getBoardProfile(level, rows, cols);
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.startsWith('Unable to generate a unique playable board shape')) {
+      throw error;
+    }
+    console.warn(`Using the safe full-grid fallback for level ${level}: ${error.message}`);
+    fallbackStartLevels.set(dimensionsKey, level);
+    const fallback = createFallbackBoardProfile(level, rows, cols);
+    fallbackBoardProfiles.set(fallbackKey, fallback);
+    return fallback;
+  }
+};
+
+const getAutoBoardMask = (level: number, rows = 9, cols = 7) =>
+  getAutoBoardProfile(level, rows, cols).mask;
+
+const getObjectiveForLevel = (level: number): LevelObjective => {
+  if (level >= 10) {
+    const phase = level % 3;
+    return phase === 1 ? 'collect' : phase === 2 ? 'hybrid' : 'crates';
+  }
+  if (level >= 8) return 'crates';
+  return level >= 4 && level % 2 === 0 ? 'collect' : 'crates';
+};
+
+const generateLevelConfig = (
+  level: number,
+  boardMask: number[],
+  targetCountOverride?: number,
+): GeneratedLevelConfig => {
+  const rows = 9;
+  const cols = 7;
+  const profile = getAutoBoardProfile(level, rows, cols);
+  const activeCells = boardMask
+    .map((active, index) => (active === 1 ? index : -1))
+    .filter((index) => index >= 0);
+  const authored = GAME_LEVELS.find((entry) => entry.id === level);
+  const objective = getObjectiveForLevel(level);
+  const defaultCrateCount = authored?.crates.length ?? Math.max(6, Math.round(activeCells.length * 0.2));
+  const targetCount =
+    objective === 'collect'
+      ? 0
+      : Math.max(0, Math.min(activeCells.length, targetCountOverride ?? defaultCrateCount));
+  const random = seededRandom((level ^ 0x6d2b79f5) >>> 0);
+  const centerIndex = Math.floor(rows / 2) * cols + Math.floor(cols / 2);
+  const centerCrates =
+    targetCount % 2 === 1 && boardMask[centerIndex] === 1 ? [centerIndex] : [];
+  const crateSet = new Set(centerCrates);
+  const symmetricPairs: [number, number][] = [];
+  activeCells.forEach((index) => {
+    const mirror = boardMask.length - 1 - index;
+    if (mirror <= index || boardMask[mirror] !== 1) return;
+    symmetricPairs.push([index, mirror]);
+  });
+  const rankedPairs = symmetricPairs
+    .map((pair) => {
+      const row = Math.floor(pair[0] / cols);
+      const col = pair[0] % cols;
+      return {
+        pair,
+        priority:
+          Math.abs(row - (rows - 1) / 2) +
+          Math.abs(col - (cols - 1) / 2) * 0.45 +
+          random(),
+      };
+    })
+    .sort((first, second) => first.priority - second.priority);
+  const selectedPairs: [number, number][] = [];
+  for (const { pair } of rankedPairs) {
+    if (crateSet.size + 2 > targetCount) continue;
+    crateSet.add(pair[0]);
+    crateSet.add(pair[1]);
+    selectedPairs.push(pair);
+  }
+
+  const crates = Array.from(crateSet).sort((first, second) => first - second);
+  const reinforcedCrates =
+    level < 8
+      ? []
+      : selectedPairs
+          .filter((_, index) => index % 2 === 0)
+          .flatMap((pair) => pair)
+          .filter((index) => crateSet.has(index));
+  const availableForSpecials = activeCells.filter((index) => !crateSet.has(index));
+  for (let index = availableForSpecials.length - 1; index > 0; index--) {
+    const swapIndex = Math.floor(random() * (index + 1));
+    [availableForSpecials[index], availableForSpecials[swapIndex]] = [
+      availableForSpecials[swapIndex],
+      availableForSpecials[index],
+    ];
+  }
+  const preplacedSpecials: GeneratedSpecial[] = [];
+  const specialTypes: GeneratedSpecial['type'][] = [];
+  if (level % 4 === 0) {
+    specialTypes.push(level % 8 === 0 ? 'fish' : 'striped_v');
+  }
+  specialTypes.forEach((type, index) => {
+    const cell = availableForSpecials[index];
+    if (cell === undefined) return;
+    preplacedSpecials.push({
+      index: cell,
+      type,
+      color: BASE_CANDIES[(level + index) % Math.min(5, BASE_CANDIES.length)],
+    });
+  });
+  const collectionColor = BASE_CANDIES[(level + 1) % 4];
+  const collectionTarget =
+    objective === 'collect'
+      ? Math.min(30, 8 + Math.floor(level * 0.75))
+      : objective === 'hybrid'
+        ? Math.min(24, 6 + Math.floor(level * 0.5))
+        : 0;
+  const balanced = getLevelBalance(
+    level,
+    profile,
+    authored?.moves,
+    targetCountOverride ?? (objective === 'collect' ? 0 : defaultCrateCount),
+  );
+  const totalCrateHitPoints = crates.length + reinforcedCrates.length;
+  const objectiveMoves = Math.ceil(totalCrateHitPoints / 8) + Math.ceil(collectionTarget / 8);
+
+  return {
+    id: level,
+    rows,
+    cols,
+    moves: Math.max(12, Math.min(40, balanced.moves + objectiveMoves)),
+    crates,
+    reinforcedCrates,
+    targetType: 'crate',
+    objective,
+    collectionColor,
+    collectionTarget,
+    preplacedSpecials,
+    isHardLevel: level % 5 === 0,
+  };
+};
+
+const generateRuntimeLevel = (level: number) => {
+  const profile = getAutoBoardProfile(level);
+  const mask = getAutoBoardMask(level, profile.rows, profile.cols);
+  const initialConfig = generateLevelConfig(level, mask);
+  const targetCount =
+    initialConfig.objective === 'collect'
+      ? 0
+      : getLevelBalance(
+          level,
+          profile,
+          GAME_LEVELS.find((entry) => entry.id === level)?.moves,
+          initialConfig.crates.length,
+        ).targetCount;
+  const config = generateLevelConfig(level, mask, targetCount);
+  const balance = getLevelBalance(
+    level,
+    profile,
+    GAME_LEVELS.find((entry) => entry.id === level)?.moves,
+    initialConfig.objective === 'collect' ? 0 : initialConfig.crates.length,
+  );
+  config.moves = Math.max(
+    12,
+    Math.min(
+      40,
+      balance.moves +
+        Math.ceil((config.crates.length + config.reinforcedCrates.length) / 8) +
+        Math.ceil(config.collectionTarget / 8),
+    ),
+  );
+  return { profile, mask, config };
+};
+
 let bgmInstance: Audio.Sound | null = null;
 let isMusicMutedState = false;
 let musicVolumeState = 1;
@@ -538,11 +917,21 @@ const playEffect = async (asset: any, volume = 1.0) => {
   }
 };
 
+const triggerHapticImpact = (style: Haptics.ImpactFeedbackStyle) => {
+  void Haptics.impactAsync(style).catch((error) => {
+    console.error('Failed to trigger haptic feedback:', error);
+  });
+};
+
 const soundManager = {
   playPop: () => playEffect(require('../assets/sounds/candy_pop.wav')),
   playBlast: () => playEffect(require('../assets/sounds/blast.mp3')),
   playSwap: () => playEffect(require('../assets/sounds/match_pop.mp3')),
   playCombo: () => playEffect(require('../assets/sounds/combo.wav')),
+  playSpecialCreate: () => playEffect(require('../assets/sounds/combo.wav'), 0.65),
+  playFishFlight: () => playEffect(require('../assets/sounds/match_pop.mp3'), 0.8),
+  playFishImpact: () => playEffect(require('../assets/sounds/blast.mp3')),
+  playStripedBlast: () => playEffect(require('../assets/sounds/blast.mp3'), 0.8),
   playInvalid: () => playEffect(require('../assets/sounds/invalid_move.wav')),
   playWin: () => playEffect(require('../assets/sounds/win.mp3')),
   playOver: () => playEffect(require('../assets/sounds/over.wav')),
@@ -662,6 +1051,26 @@ type ColorBombCrack = {
   index: number;
   x: number;
   y: number;
+  color: string;
+  progress: Animated.Value;
+};
+
+type SpecialCreation =
+  | { index: number; type: 'bomb' }
+  | { index: number; type: 'fish' | 'striped_h' | 'striped_v'; color: string };
+
+type FlyingFishEffect = {
+  id: string;
+  sourceIndex: number;
+  targetIndex: number;
+  color: string;
+  progress: Animated.Value;
+};
+
+type StripedBeamEffect = {
+  id: string;
+  direction: 'row' | 'column';
+  index: number;
   color: string;
   progress: Animated.Value;
 };
@@ -964,13 +1373,16 @@ export default function GameScreen() {
   const [currentLevel, setCurrentLevel] = useState<number>(1);
   const [highestUnlockedLevel, setHighestUnlockedLevel] = useState<number>(1);
   const [levelProgressLoaded, setLevelProgressLoaded] = useState(false);
-  const lvlCfg = GAME_LEVELS.find((level) => level.id === currentLevel) || GAME_LEVELS[0];
+  const lvlCfg = useMemo(() => generateRuntimeLevel(currentLevel).config, [currentLevel]);
   const [activeModal, setActiveModal] = useState<string | null>(null);
   const [musicMuted, setMusicMuted] = useState(soundManager.getMuted());
   const [musicVolume, setMusicVolume] = useState(soundManager.getMusicVolume());
   const [sfxVolume, setSfxVolume] = useState(soundManager.getSfxVolume());
   const lastSfxVolume = useRef(sfxVolume || 1);
+  const [boardMask, setBoardMask] = useState<number[]>(Array(ROWS * COLS).fill(1));
+  const boardMaskRef = useRef<number[]>(Array(ROWS * COLS).fill(1));
   const [board, setBoard] = useState<string[]>([]);
+  const candyPoolRef = useRef<string[]>(BASE_CANDIES.slice(0, 4));
   const [shards, setShards] = useState<ExplosionParticle[]>([]);
   const [candyShatterChunks, setCandyShatterChunks] = useState<CandyShatterChunk[]>([]);
   const [burstDots, setBurstDots] = useState<ExplosionParticle[]>([]);
@@ -979,6 +1391,9 @@ export default function GameScreen() {
   const [moves, setMoves] = useState<number>(STARTING_MOVES);
   const [crateCells, setCrateCells] = useState<number[]>([]);
   const [targetCount, setTargetCount] = useState(0);
+  const [collectionRemaining, setCollectionRemaining] = useState(0);
+  const [comboText, setComboText] = useState<string | null>(null);
+  const [showSugarCrush, setShowSugarCrush] = useState(false);
   const [score, setScore] = useState(0);
   const [characterMatchSignal, setCharacterMatchSignal] = useState(0);
   const [characterCheerSignal, setCharacterCheerSignal] = useState(0);
@@ -1006,6 +1421,8 @@ export default function GameScreen() {
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [swapTargetIndex, setSwapTargetIndex] = useState<number | null>(null);
   const [colorBombFireballs, setColorBombFireballs] = useState<ColorBombFireball[]>([]);
+  const [flyingFishEffect, setFlyingFishEffect] = useState<FlyingFishEffect | null>(null);
+  const [stripedBeamEffects, setStripedBeamEffects] = useState<StripedBeamEffect[]>([]);
   const [colorBombCracks, setColorBombCracks] = useState<ColorBombCrack[]>([]);
   const [spinningBombIndex, setSpinningBombIndex] = useState<number | null>(null);
   const [bombOverlayPosition, setBombOverlayPosition] = useState<{
@@ -1037,6 +1454,13 @@ export default function GameScreen() {
   });
   const movesRef = useRef<number>(STARTING_MOVES);
   const crateRef = useRef<number[]>([]);
+  const crateHitPointsRef = useRef(new Map<number, number>());
+  const objectiveRef = useRef<LevelObjective>('crates');
+  const collectionColorRef = useRef('red');
+  const collectionRemainingRef = useRef(0);
+  const sugarCrushStartedRef = useRef(false);
+  const cascadeCountRef = useRef(1);
+  const comboTextAnim = useRef(new Animated.Value(0)).current;
   const boosterCountsRef = useRef<BoosterCounts>(DEFAULT_PLAYER_INVENTORY.boosters);
   const coinsRef = useRef(DEFAULT_PLAYER_INVENTORY.coins);
   const adsWatchedCountRef = useRef(DEFAULT_PLAYER_INVENTORY.adsWatchedCount);
@@ -1068,6 +1492,7 @@ export default function GameScreen() {
   const targetPulse = useRef(new Animated.Value(1)).current;
   const scorePulse = useRef(new Animated.Value(1)).current;
   const targetFlightGeneration = useRef(0);
+  const specialResolutionGenerationRef = useRef(0);
   const gameRootRef = useRef<View>(null);
   const boardContainerRef = useRef<View>(null);
   const targetBadgeRef = useRef<View>(null);
@@ -1563,7 +1988,7 @@ export default function GameScreen() {
         const savedLevel = await AsyncStorage.getItem(HIGHEST_UNLOCKED_LEVEL_KEY);
         const parsedLevel = savedLevel === null ? 1 : Number(savedLevel);
         const restoredLevel = Number.isInteger(parsedLevel)
-          ? Math.min(GAME_LEVELS.length, Math.max(1, parsedLevel))
+          ? Math.max(1, parsedLevel)
           : 1;
         if (!cancelled) {
           setHighestUnlockedLevel(restoredLevel);
@@ -1585,10 +2010,7 @@ export default function GameScreen() {
   useEffect(() => {
     if (result !== 'win') return;
 
-    const nextUnlockedLevel = Math.min(
-      GAME_LEVELS.length,
-      Math.max(highestUnlockedLevel, currentLevel + 1),
-    );
+    const nextUnlockedLevel = Math.max(highestUnlockedLevel, currentLevel + 1);
     if (nextUnlockedLevel === highestUnlockedLevel) return;
 
     setHighestUnlockedLevel(nextUnlockedLevel);
@@ -1629,7 +2051,9 @@ export default function GameScreen() {
           : rawItem
       );
 
-      let pColor = isCrateBreak ? '#8D6E63' : CANDY_PARTICLE_COLORS[itemKey];
+      let pColor = isCrateBreak
+        ? '#8D6E63'
+        : CANDY_PARTICLE_COLORS[getCandyColor(itemKey) || itemKey];
 
       if (!pColor && !isCrateBreak) {
         if (itemKey.includes('blue')) pColor = '#00E5FF';
@@ -1714,7 +2138,7 @@ export default function GameScreen() {
       const centerX = col * tileSize + tileSize / 2;
       const centerY = row * tileSize + tileSize / 2;
       const itemKey = String(sourceBoard[index] ?? '');
-      const color = CANDY_PARTICLE_COLORS[itemKey] || '#FF1744';
+      const color = CANDY_PARTICLE_COLORS[getCandyColor(itemKey) || itemKey] || '#FF1744';
       const count = 4;
 
       for (let chunkIndex = 0; chunkIndex < count; chunkIndex++) {
@@ -1763,12 +2187,12 @@ export default function GameScreen() {
     }
   };
 
-  const triggerFlyToTarget = (indices: number[]) => {
+  const triggerFlyToTarget = (indices: number[], sourceAsset?: any) => {
     const root = gameRootRef.current;
     const boardView = boardContainerRef.current;
     const targetView = targetBadgeRef.current;
     const generation = targetFlightGeneration.current;
-    const targetAsset = TARGET_ASSETS[(lvlCfg as any).targetType || 'crate'];
+    const targetAsset = sourceAsset || TARGET_ASSETS[lvlCfg.targetType];
     const fallbackToCountOnly = () => {
       setTimeout(() => {
         if (generation === targetFlightGeneration.current) {
@@ -1868,16 +2292,43 @@ export default function GameScreen() {
     ]).start();
   };
 
-  const makeCrates = (lvlCfg: any) => {
-    return [...lvlCfg.crates];
+  const showCascadeCombo = (cascadeNumber: number) => {
+    if (cascadeNumber < 2) return;
+    const labels = ['SWEET!', 'TASTY!', 'DELICIOUS!', 'DIVINE!'];
+    const label = labels[Math.min(cascadeNumber - 2, labels.length - 1)];
+    setComboText(label);
+    comboTextAnim.stopAnimation();
+    comboTextAnim.setValue(0);
+    soundManager.playCombo();
+    Animated.sequence([
+      Animated.spring(comboTextAnim, {
+        toValue: 1,
+        speed: 20,
+        bounciness: 12,
+        useNativeDriver: true,
+      }),
+      Animated.delay(650),
+      Animated.timing(comboTextAnim, {
+        toValue: 0,
+        duration: 220,
+        useNativeDriver: true,
+      }),
+    ]).start(({ finished }) => {
+      if (finished) setComboText(null);
+    });
+  };
+
+  const isPlayableIndex = (index: number) => boardMaskRef.current[index] === 1;
+  const getBlockedCellSet = (blockedCells: number[] = crateRef.current) => {
+    const blocked = new Set(blockedCells);
+    boardMaskRef.current.forEach((active, index) => {
+      if (active !== 1) blocked.add(index);
+    });
+    return blocked;
   };
 
   const nextLevel = () => {
-    const nextLvl = Math.min(currentLevel + 1, GAME_LEVELS.length);
-    if (nextLvl === currentLevel) {
-      setScreen('home');
-      return;
-    }
+    const nextLvl = currentLevel + 1;
 
     if (nextLvl > highestUnlockedLevel) {
       setHighestUnlockedLevel(nextLvl);
@@ -1902,17 +2353,48 @@ export default function GameScreen() {
     activeBoosterRef.current = null;
     setActiveBooster(null);
     setHandFirstIndex(null);
-    const lvlCfg = GAME_LEVELS.find((l) => l.id === lvlNum) || GAME_LEVELS[0];
+    const authoredLevel = GAME_LEVELS.find((level) => level.id === lvlNum);
+    const runtimeLevel = generateRuntimeLevel(lvlNum);
+    const lvlCfg = runtimeLevel.config;
+    const levelRandom = seededRandom((lvlNum ^ 0x4f1bbcdc) >>> 0);
     lossLifeChargedRef.current = false;
     levelCompleteAdStartedRef.current = false;
     COLS = lvlCfg.cols;
     ROWS = lvlCfg.rows;
+    const profile = runtimeLevel.profile;
+    const balance = getLevelBalance(
+      lvlNum,
+      profile,
+      authoredLevel?.moves,
+      lvlCfg.objective === 'collect' ? 0 : lvlCfg.crates.length,
+    );
+    const activeMask = runtimeLevel.mask;
+    boardMaskRef.current = activeMask;
+    setBoardMask(activeMask);
+    candyPoolRef.current = BASE_CANDIES.slice(0, balance.candyColorCount);
     setMoves(lvlCfg.moves);
     setResult(null);
-    const startingCrates = makeCrates(lvlCfg);
+    const startingCrates = lvlCfg.crates;
+    crateRef.current = startingCrates;
+    crateHitPointsRef.current = new Map(
+      startingCrates.map((index) => [index, lvlCfg.reinforcedCrates.includes(index) ? 2 : 1]),
+    );
+    objectiveRef.current = lvlCfg.objective;
+    collectionColorRef.current = lvlCfg.collectionColor;
+    collectionRemainingRef.current = lvlCfg.collectionTarget;
+    setCollectionRemaining(lvlCfg.collectionTarget);
+    sugarCrushStartedRef.current = false;
+    cascadeCountRef.current = 1;
+    setComboText(null);
+    comboTextAnim.stopAnimation();
+    comboTextAnim.setValue(0);
+    setShowSugarCrush(false);
+    specialResolutionGenerationRef.current += 1;
     targetFlightGeneration.current += 1;
     setTargetFlights([]);
     setColorBombFireballs([]);
+    setFlyingFishEffect(null);
+    setStripedBeamEffects([]);
     setColorBombCracks([]);
     setSpinningBombIndex(null);
     setBombOverlayPosition(null);
@@ -1927,20 +2409,28 @@ export default function GameScreen() {
     bombBlastAnim.stopAnimation();
     supernovaAnim.stopAnimation();
     screenShakeAnim.stopAnimation();
-    setTargetCount(startingCrates.length);
+    const initialCrateHitPoints = Array.from(crateHitPointsRef.current.values()).reduce(
+      (total, hitPoints) => total + hitPoints,
+      0,
+    );
+    setTargetCount(initialCrateHitPoints + lvlCfg.collectionTarget);
     setScore(0);
     targetPulse.setValue(1);
     scorePulse.setValue(1);
     const crateSet = new Set(startingCrates);
-    const newBoard: string[] = [];
+    let newBoard: string[] = [];
 
     for (let index = 0; index < ROWS * COLS; index++) {
       const r = Math.floor(index / COLS);
       const c = index % COLS;
-      let candy = BASE_CANDIES[Math.floor(Math.random() * BASE_CANDIES.length)];
+      if (activeMask[index] !== 1) {
+        newBoard.push('');
+        continue;
+      }
+      let candy = candyPoolRef.current[Math.floor(levelRandom() * candyPoolRef.current.length)];
       if (!crateSet.has(index)) {
         for (let attempt = 0; attempt < 16; attempt++) {
-          candy = BASE_CANDIES[Math.floor(Math.random() * BASE_CANDIES.length)];
+          candy = candyPoolRef.current[Math.floor(levelRandom() * candyPoolRef.current.length)];
           const horizontal =
             c >= 2 &&
             !crateSet.has(index - 1) &&
@@ -1959,9 +2449,54 @@ export default function GameScreen() {
       newBoard.push(candy);
     }
 
-    crateRef.current = startingCrates;
+    lvlCfg.preplacedSpecials.forEach((special) => {
+      if (activeMask[special.index] !== 1 || crateSet.has(special.index)) return;
+      newBoard[special.index] = `${special.type}_${special.color}`;
+    });
+    const targetCandyColor =
+      lvlCfg.objective === 'crates' ? balance.targetCandyColor : lvlCfg.collectionColor;
+    const targetCandyCount = Math.min(
+      balance.requiredTargetCandyCount,
+      profile.activeCellCount - startingCrates.length,
+    );
+    let placedTargetCandies = newBoard.filter(
+      (item, index) =>
+        activeMask[index] === 1 &&
+        !crateSet.has(index) &&
+        getCandyColor(item) === targetCandyColor,
+    ).length;
+    const targetPlacementOrder = newBoard
+      .map((_, index) => index)
+      .filter(
+        (index) =>
+          activeMask[index] === 1 &&
+          !crateSet.has(index) &&
+          !lvlCfg.preplacedSpecials.some((special) => special.index === index) &&
+          getCandyColor(newBoard[index]) !== targetCandyColor,
+      );
+    for (let index = targetPlacementOrder.length - 1; index > 0; index--) {
+      const swapIndex = Math.floor(levelRandom() * (index + 1));
+      [targetPlacementOrder[index], targetPlacementOrder[swapIndex]] = [
+        targetPlacementOrder[swapIndex],
+        targetPlacementOrder[index],
+      ];
+    }
+    for (const index of targetPlacementOrder) {
+      if (placedTargetCandies >= targetCandyCount) break;
+      newBoard[index] = targetCandyColor;
+      placedTargetCandies++;
+    }
+
+    const initialCandyIds = newBoard.map((item) => (item ? createCandyId() : ''));
+    const playableStart = ensurePlayableBoard(
+      newBoard,
+      initialCandyIds,
+      startingCrates,
+      levelRandom,
+    );
+    newBoard = playableStart.board;
     setCrateCells(startingCrates);
-    candyIdsRef.current = newBoard.map(() => createCandyId());
+    candyIdsRef.current = playableStart.candyIds;
     tileDropAnimsRef.current.clear();
     boardRef.current = newBoard;
     setBoard(newBoard);
@@ -1986,21 +2521,41 @@ export default function GameScreen() {
     preferredSpecialIndices: number[] = [],
   ) => {
     let matched = new Set<number>();
-    const blocked = new Set(blockedCells);
-    let specialCreations: { index: number; type: string }[] = [];
+    const blocked = getBlockedCellSet(blockedCells);
+    let specialCreations: SpecialCreation[] = [];
+
+    for (let row = 0; row < ROWS - 1; row++) {
+      for (let col = 0; col < COLS - 1; col++) {
+        const square = [row * COLS + col, row * COLS + col + 1, (row + 1) * COLS + col, (row + 1) * COLS + col + 1];
+        const color = getCandyColor(currentBoard[square[0]] || '');
+        if (
+          !color ||
+          square.some((index) => blocked.has(index) || getCandyColor(currentBoard[index] || '') !== color)
+        ) {
+          continue;
+        }
+        square.forEach((index) => matched.add(index));
+        const preferredIndex = preferredSpecialIndices.find((index) => square.includes(index));
+        specialCreations.push({
+          index: preferredIndex ?? square[0],
+          type: 'fish',
+          color,
+        });
+      }
+    }
 
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; ) {
         const start = r * COLS + c;
-        const color = currentBoard[start];
-        if (!color || color === 'bomb' || color === 'fish' || blocked.has(start)) {
+        const color = getCandyColor(currentBoard[start] || '');
+        if (!color || blocked.has(start)) {
           c++;
           continue;
         }
         let len = 1;
         while (c + len < COLS) {
           const idx = r * COLS + (c + len);
-          if (currentBoard[idx] === color && !blocked.has(idx)) {
+          if (getCandyColor(currentBoard[idx] || '') === color && !blocked.has(idx)) {
             len++;
           } else {
             break;
@@ -2009,13 +2564,16 @@ export default function GameScreen() {
         if (len >= 3) {
           for (let k = 0; k < len; k++) matched.add(r * COLS + (c + k));
           if (len >= 5) {
-            specialCreations.push({ index: r * COLS + (c + Math.floor(len / 2)), type: 'bomb' });
+            specialCreations.push({
+              index: r * COLS + (c + Math.floor(len / 2)),
+              type: 'bomb',
+            });
           }else if (len === 4) {
             const runStart = r * COLS + c;
             const specialIndex =
               preferredSpecialIndices.find((index) => index >= runStart && index < runStart + len) ??
               runStart + Math.floor(len / 2);
-            specialCreations.push({ index: specialIndex, type: 'fish' });
+            specialCreations.push({ index: specialIndex, type: 'striped_v', color });
           }
         }
         c += len;
@@ -2025,15 +2583,15 @@ export default function GameScreen() {
     for (let c = 0; c < COLS; c++) {
       for (let r = 0; r < ROWS; ) {
         const start = r * COLS + c;
-        const color = currentBoard[start];
-        if (!color || color === 'bomb' || color === 'fish' || blocked.has(start)) {
+        const color = getCandyColor(currentBoard[start] || '');
+        if (!color || blocked.has(start)) {
           r++;
           continue;
         }
         let len = 1;
         while (r + len < ROWS) {
           const idx = (r + len) * COLS + c;
-          if (currentBoard[idx] === color && !blocked.has(idx)) {
+          if (getCandyColor(currentBoard[idx] || '') === color && !blocked.has(idx)) {
             len++;
           } else {
             break;
@@ -2042,7 +2600,10 @@ export default function GameScreen() {
         if (len >= 3) {
           for (let k = 0; k < len; k++) matched.add((r + k) * COLS + c);
           if (len >= 5) {
-            specialCreations.push({ index: (r + Math.floor(len / 2)) * COLS + c, type: 'bomb' });
+            specialCreations.push({
+              index: (r + Math.floor(len / 2)) * COLS + c,
+              type: 'bomb',
+            });
           } else if (len === 4) {
             const runStart = r * COLS + c;
             const specialIndex =
@@ -2052,7 +2613,7 @@ export default function GameScreen() {
                   index < runStart + len * COLS &&
                   (index - runStart) % COLS === 0,
               ) ?? runStart + Math.floor(len / 2) * COLS;
-            specialCreations.push({ index: specialIndex, type: 'fish' });
+            specialCreations.push({ index: specialIndex, type: 'striped_h', color });
           }
         }
         r += len;
@@ -2062,11 +2623,84 @@ export default function GameScreen() {
     return { matched: Array.from(matched), specialCreations };
   };
 
-    const applyGravityAndFill = (
+  const hasPossibleMoves = (
+    currentBoard: string[],
+    blockedCells = crateRef.current,
+    minimumMoves = 2,
+  ) => {
+    const blocked = getBlockedCellSet(blockedCells);
+    let possibleMoves = 0;
+    for (let index = 0; index < currentBoard.length; index++) {
+      if (blocked.has(index)) continue;
+      const neighbors = [
+        index % COLS < COLS - 1 ? index + 1 : -1,
+        Math.floor(index / COLS) < ROWS - 1 ? index + COLS : -1,
+      ];
+      for (const neighbor of neighbors) {
+        if (neighbor < 0 || blocked.has(neighbor)) continue;
+        const firstCandy = currentBoard[index];
+        const secondCandy = currentBoard[neighbor];
+        if (
+          (isColorSpecial(firstCandy) && isColorSpecial(secondCandy)) ||
+          firstCandy === 'bomb' ||
+          secondCandy === 'bomb'
+        ) {
+          possibleMoves++;
+        } else {
+          const swapped = [...currentBoard];
+          swapped[index] = secondCandy;
+          swapped[neighbor] = firstCandy;
+          const result = getIndicesMatchesWithSpecials(swapped, blockedCells);
+          if (result.matched.some((matchIndex) => matchIndex === index || matchIndex === neighbor)) {
+            possibleMoves++;
+          }
+        }
+        if (possibleMoves >= minimumMoves) return possibleMoves;
+      }
+    }
+    return possibleMoves;
+  };
+
+  const ensurePlayableBoard = (
+    sourceBoard: string[],
+    sourceCandyIds: string[],
+    blockedCells = crateRef.current,
+    random: () => number = Math.random,
+  ) => {
+    const blocked = getBlockedCellSet(blockedCells);
+    const movableIndices = sourceBoard
+      .map((_, index) => index)
+      .filter((index) => !blocked.has(index));
+    let nextBoard = [...sourceBoard];
+    let nextCandyIds = [...sourceCandyIds];
+    const hasTwoMovesAndNoMatches = () =>
+      getIndicesMatchesWithSpecials(nextBoard, blockedCells).matched.length === 0 &&
+      hasPossibleMoves(nextBoard, blockedCells, 2) >= 2;
+
+    if (hasTwoMovesAndNoMatches()) {
+      return { board: nextBoard, candyIds: nextCandyIds, shuffled: false };
+    }
+
+    for (let attempt = 0; attempt < 5000; attempt++) {
+      for (let index = movableIndices.length - 1; index > 0; index--) {
+        const swapIndex = Math.floor(random() * (index + 1));
+        const first = movableIndices[index];
+        const second = movableIndices[swapIndex];
+        [nextBoard[first], nextBoard[second]] = [nextBoard[second], nextBoard[first]];
+        [nextCandyIds[first], nextCandyIds[second]] = [nextCandyIds[second], nextCandyIds[first]];
+      }
+      if (hasTwoMovesAndNoMatches()) {
+        return { board: nextBoard, candyIds: nextCandyIds, shuffled: true };
+      }
+    }
+    throw new Error('Unable to shuffle the board into a playable state with two available moves.');
+  };
+
+    const applyGravityAndFillNow = (
   currentBoard: string[],
   matchedIndices: number[],
   remainingMoves: number,
-  specialCreations: { index: number; type: string }[] = [],
+  specialCreations: SpecialCreation[] = [],
   directCrateHits: number[] = [],
   suppressAdjacentCrateHits = false,
   skipMatchedBurst = false,
@@ -2097,17 +2731,25 @@ export default function GameScreen() {
     const sourceRows: (number | undefined)[] = newBoard.map((_, index) =>
       newCandyIds[index] ? Math.floor(index / COLS) : undefined,
     );
-    const remainingCrates = new Set(crateRef.current);
-    const brokenCrateList: number[] = [];
-
-    directCrateHits.forEach((index) => {
-      if (remainingCrates.delete(index)) {
-        brokenCrateList.push(index);
-      }
+    const remainingCrateHitPoints = new Map(crateHitPointsRef.current);
+    crateRef.current.forEach((index) => {
+      if (!remainingCrateHitPoints.has(index)) remainingCrateHitPoints.set(index, 1);
     });
+    const remainingCrates = new Set(remainingCrateHitPoints.keys());
+    const isBlockedCell = (index: number) =>
+      !isPlayableIndex(index) || remainingCrates.has(index);
+    const crateHitIndices = new Set(directCrateHits.filter((index) => remainingCrates.has(index)));
+    const collectedIndices: number[] = [];
 
     // Match hui candies ko hatana & neighbor crates check
     matchedIndices.forEach((idx) => {
+      if (!isPlayableIndex(idx)) return;
+      if (
+        objectiveRef.current !== 'crates' &&
+        getCandyColor(currentBoard[idx] || '') === collectionColorRef.current
+      ) {
+        collectedIndices.push(idx);
+      }
       newBoard[idx] = '';
       newCandyIds[idx] = '';
       sourceRows[idx] = undefined;
@@ -2120,23 +2762,48 @@ export default function GameScreen() {
           if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS) return;
           const neighbor = nr * COLS + nc;
 
-          if (remainingCrates.has(neighbor)) {
-            brokenCrateList.push(neighbor);
-            remainingCrates.delete(neighbor);
+          if (isPlayableIndex(neighbor) && remainingCrates.has(neighbor)) {
+            crateHitIndices.add(neighbor);
           }
         });
       }
     });
 
-    // Target collection trigger (Agar aapne target flight function banaya hai)
-    if (brokenCrateList.length > 0) {
-      triggerBoardBurst(brokenCrateList, true);
-      triggerFlyToTarget(brokenCrateList);
-      addScore(brokenCrateList.length * 60);
+    crateHitIndices.forEach((index) => {
+      const hitPoints = remainingCrateHitPoints.get(index) ?? 1;
+      if (hitPoints > 1) {
+        remainingCrateHitPoints.set(index, hitPoints - 1);
+      } else {
+        remainingCrateHitPoints.delete(index);
+        remainingCrates.delete(index);
+      }
+    });
+    if (crateHitIndices.size > 0) {
+      triggerBoardBurst(Array.from(crateHitIndices), true);
+      triggerFlyToTarget(Array.from(crateHitIndices));
+      addScore(crateHitIndices.size * 60);
+    }
+    if (collectedIndices.length > 0) {
+      const collectedCount = Math.min(collectionRemainingRef.current, collectedIndices.length);
+      if (collectedCount > 0) {
+        collectionRemainingRef.current -= collectedCount;
+        setCollectionRemaining(collectionRemainingRef.current);
+        triggerFlyToTarget(
+          collectedIndices.slice(0, collectedCount),
+          CANDY_ASSETS[collectionColorRef.current],
+        );
+        addScore(collectedCount * 60);
+      }
     }
 
     specialCreations.forEach((special) => {
-      newBoard[special.index] = special.type;
+      if (!isPlayableIndex(special.index)) return;
+      newBoard[special.index] =
+        special.type === 'bomb' ? 'bomb' : `${special.type}_${special.color}`;
+      if (special.type !== 'bomb') {
+        soundManager.playSpecialCreate();
+        triggerHapticImpact(Haptics.ImpactFeedbackStyle.Light);
+      }
       if (!newCandyIds[special.index]) {
         newCandyIds[special.index] = createCandyId();
         sourceRows[special.index] = Math.floor(special.index / COLS);
@@ -2149,7 +2816,7 @@ export default function GameScreen() {
       for (let col = 0; col < COLS; col++) {
         let segmentTop = 0;
         while (segmentTop < ROWS) {
-          if (remainingCrates.has(segmentTop * COLS + col)) {
+          if (isBlockedCell(segmentTop * COLS + col)) {
             segmentTop++;
             continue;
           }
@@ -2157,7 +2824,7 @@ export default function GameScreen() {
           let segmentBottom = segmentTop;
           while (
             segmentBottom + 1 < ROWS &&
-            !remainingCrates.has((segmentBottom + 1) * COLS + col)
+            !isBlockedCell((segmentBottom + 1) * COLS + col)
           ) {
             segmentBottom++;
           }
@@ -2195,9 +2862,9 @@ export default function GameScreen() {
           const targetIndex = row * COLS + col;
           const blockerAbove = targetIndex - COLS;
           if (
-            remainingCrates.has(targetIndex) ||
+            isBlockedCell(targetIndex) ||
             !isEmptyCell(newBoard[targetIndex]) ||
-            !remainingCrates.has(blockerAbove)
+            !isBlockedCell(blockerAbove)
           ) {
             continue;
           }
@@ -2206,7 +2873,7 @@ export default function GameScreen() {
           for (const sourceCol of sourceColumns) {
             if (sourceCol < 0 || sourceCol >= COLS) continue;
             const sourceIndex = (row - 1) * COLS + sourceCol;
-            if (remainingCrates.has(sourceIndex) || isEmptyCell(newBoard[sourceIndex])) continue;
+            if (isBlockedCell(sourceIndex) || isEmptyCell(newBoard[sourceIndex])) continue;
 
             newBoard[targetIndex] = newBoard[sourceIndex];
             newCandyIds[targetIndex] = newCandyIds[sourceIndex];
@@ -2226,7 +2893,7 @@ export default function GameScreen() {
       for (let col = 0; col < COLS; col++) {
         let segmentTop = 0;
         while (segmentTop < ROWS) {
-          if (remainingCrates.has(segmentTop * COLS + col)) {
+          if (isBlockedCell(segmentTop * COLS + col)) {
             segmentTop++;
             continue;
           }
@@ -2234,7 +2901,7 @@ export default function GameScreen() {
           let segmentBottom = segmentTop;
           while (
             segmentBottom + 1 < ROWS &&
-            !remainingCrates.has((segmentBottom + 1) * COLS + col)
+            !isBlockedCell((segmentBottom + 1) * COLS + col)
           ) {
             segmentBottom++;
           }
@@ -2242,7 +2909,8 @@ export default function GameScreen() {
           for (let row = segmentTop; row <= segmentBottom; row++) {
             const index = row * COLS + col;
             if (!isEmptyCell(newBoard[index])) break;
-            newBoard[index] = BASE_CANDIES[Math.floor(Math.random() * BASE_CANDIES.length)];
+            newBoard[index] =
+              candyPoolRef.current[Math.floor(Math.random() * candyPoolRef.current.length)];
             newCandyIds[index] = createCandyId();
             sourceRows[index] = segmentTop - (row - segmentTop) - 1;
           }
@@ -2252,13 +2920,14 @@ export default function GameScreen() {
       }
 
       const hasEmptyNonCrateCells = newBoard.some(
-        (item, index) => !remainingCrates.has(index) && isEmptyCell(item),
+        (item, index) => isPlayableIndex(index) && !remainingCrates.has(index) && isEmptyCell(item),
       );
       if (!hasEmptyNonCrateCells) break;
     }
 
     const updatedCrates = Array.from(remainingCrates);
     crateRef.current = updatedCrates;
+    crateHitPointsRef.current = remainingCrateHitPoints;
     setCrateCells(updatedCrates);
 
     setMoves(remainingMoves);
@@ -2297,6 +2966,8 @@ export default function GameScreen() {
     const continueCascade = () => {
       const nextCheck = getIndicesMatchesWithSpecials(newBoard);
       if (nextCheck.matched.length > 0) {
+        cascadeCountRef.current += 1;
+        showCascadeCombo(cascadeCountRef.current);
         applyGravityAndFill(
           newBoard,
           nextCheck.matched,
@@ -2308,7 +2979,14 @@ export default function GameScreen() {
           true,
         );
       } else {
+        const playableBoard = ensurePlayableBoard(newBoard, newCandyIds, updatedCrates);
+        if (playableBoard.shuffled) {
+          boardRef.current = playableBoard.board;
+          candyIdsRef.current = playableBoard.candyIds;
+          setBoard(playableBoard.board);
+        }
         isAnimatingRef.current = false;
+        finishStableBoard(playableBoard.board, movesRef.current);
       }
     };
 
@@ -2318,26 +2996,284 @@ export default function GameScreen() {
       continueCascade();
     }
 
-    if (updatedCrates.length === 0) {
-      setGameOver(true);
-      gameOverRef.current = true;
-      if (!levelCompleteAdStartedRef.current) {
-        levelCompleteAdStartedRef.current = true;
-        void showLevelCompleteInterstitial().then(() => {
-          setCharacterCheerSignal((signal) => signal + 1);
-          setResult('win');
-          soundManager.playWin();
-        });
-      }
-    } else if (remainingMoves <= 0) {
-      setGameOver(true);
-      gameOverRef.current = true;
-      chargeLifeForLoss();
-      setResult('lose');
-      soundManager.playOver();
-    }
   });
 };
+
+  const triggerSpecialShake = (heavy: boolean) => {
+    screenShakeAnim.stopAnimation();
+    screenShakeAnim.setValue(0);
+    const values = heavy ? [1, 2, 3, 4, 0] : [1, 2, 0];
+    Animated.sequence(
+      values.map((value, index) =>
+        Animated.timing(screenShakeAnim, {
+          toValue: value,
+          duration: heavy ? (index === values.length - 1 ? 120 : 48) : 42,
+          useNativeDriver: true,
+        }),
+      ),
+    ).start();
+  };
+
+  const applyGravityAndFill = (
+    currentBoard: string[],
+    matchedIndices: number[],
+    remainingMoves: number,
+    specialCreations: SpecialCreation[] = [],
+    directCrateHits: number[] = [],
+    suppressAdjacentCrateHits = false,
+    skipMatchedBurst = false,
+    shatterMatchedCandies = false,
+  ) => {
+    const resolvedMatches = new Set(matchedIndices.filter(isPlayableIndex));
+    const resolvedCrates = new Set(directCrateHits.filter(isPlayableIndex));
+    const pendingSpecials = matchedIndices.filter(
+      (index) =>
+        isPlayableIndex(index) &&
+        !crateRef.current.includes(index) &&
+        isColorSpecial(currentBoard[index] || ''),
+    );
+    const activatedSpecials = new Set<number>();
+    const generation = specialResolutionGenerationRef.current;
+    isAnimatingRef.current = true;
+
+    const addBlastCell = (index: number) => {
+      if (index < 0 || index >= currentBoard.length || !isPlayableIndex(index)) return;
+      if (crateRef.current.includes(index)) {
+        resolvedCrates.add(index);
+        return;
+      }
+      resolvedMatches.add(index);
+      if (isColorSpecial(currentBoard[index] || '') && !activatedSpecials.has(index)) {
+        pendingSpecials.push(index);
+      }
+    };
+
+    const resolveSpecials = async () => {
+      while (pendingSpecials.length > 0) {
+        const specialIndex = pendingSpecials.shift()!;
+        if (activatedSpecials.has(specialIndex)) continue;
+        activatedSpecials.add(specialIndex);
+        const special = getCandySpecial(currentBoard[specialIndex] || '');
+        if (!special) continue;
+
+        if (special.kind === 'fish') {
+          const crateTargets = crateRef.current.filter(isPlayableIndex);
+          const collectionTargets =
+            objectiveRef.current === 'crates'
+              ? []
+              : currentBoard
+                  .map((item, index) =>
+                    isPlayableIndex(index) &&
+                    !crateRef.current.includes(index) &&
+                    getCandyColor(item) === collectionColorRef.current
+                      ? index
+                      : -1,
+                  )
+                  .filter((index) => index >= 0);
+          const playableTargets = boardMaskRef.current
+            .map((active, index) => (active === 1 ? index : -1))
+            .filter((index) => index >= 0);
+          const targets =
+            crateTargets.length > 0
+              ? crateTargets
+              : collectionTargets.length > 0
+                ? collectionTargets
+                : playableTargets;
+          if (targets.length === 0) continue;
+          const targetIndex = targets[Math.floor(Math.random() * targets.length)];
+          const effect: FlyingFishEffect = {
+            id: `flying-fish-${Date.now()}-${specialIndex}`,
+            sourceIndex: specialIndex,
+            targetIndex,
+            color: special.color,
+            progress: new Animated.Value(0),
+          };
+          soundManager.playFishFlight();
+          setFlyingFishEffect(effect);
+          await new Promise<void>((resolve) => {
+            Animated.timing(effect.progress, {
+              toValue: 1,
+              duration: 620,
+              easing: Easing.inOut(Easing.cubic),
+              useNativeDriver: true,
+            }).start(() => {
+              setFlyingFishEffect((current) => current?.id === effect.id ? null : current);
+              resolve();
+            });
+          });
+          if (generation !== specialResolutionGenerationRef.current) return;
+
+          soundManager.playFishImpact();
+          triggerHapticImpact(Haptics.ImpactFeedbackStyle.Heavy);
+          triggerSpecialShake(true);
+          const targetRow = Math.floor(targetIndex / COLS);
+          const targetCol = targetIndex % COLS;
+          const blastCells: number[] = [];
+          for (
+            let row = Math.max(0, targetRow - 1);
+            row <= Math.min(ROWS - 1, targetRow + 1);
+            row++
+          ) {
+            for (
+              let col = Math.max(0, targetCol - 1);
+              col <= Math.min(COLS - 1, targetCol + 1);
+              col++
+            ) {
+              const index = row * COLS + col;
+              if (!isPlayableIndex(index)) continue;
+              blastCells.push(index);
+              addBlastCell(index);
+            }
+          }
+          triggerBoardBurst(blastCells, false);
+        } else {
+          soundManager.playStripedBlast();
+          triggerHapticImpact(Haptics.ImpactFeedbackStyle.Medium);
+          triggerSpecialShake(false);
+          const clearsColumn = special.kind === 'striped_v';
+          const row = Math.floor(specialIndex / COLS);
+          const col = specialIndex % COLS;
+          const beam: StripedBeamEffect = {
+            id: `striped-beam-${Date.now()}-${specialIndex}`,
+            direction: clearsColumn ? 'column' : 'row',
+            index: clearsColumn ? col : row,
+            color: CANDY_PARTICLE_COLORS[special.color] || '#FFFFFF',
+            progress: new Animated.Value(0),
+          };
+          setStripedBeamEffects((current) => [...current, beam]);
+          await new Promise<void>((resolve) => {
+            Animated.timing(beam.progress, {
+              toValue: 1,
+              duration: 300,
+              easing: Easing.out(Easing.quad),
+              useNativeDriver: true,
+            }).start(() => {
+              setStripedBeamEffects((current) => current.filter((entry) => entry.id !== beam.id));
+              resolve();
+            });
+          });
+          if (generation !== specialResolutionGenerationRef.current) return;
+
+          const lineCells: number[] = [];
+          if (clearsColumn) {
+            for (let lineRow = 0; lineRow < ROWS; lineRow++) {
+              const index = lineRow * COLS + col;
+              if (!isPlayableIndex(index)) continue;
+              lineCells.push(index);
+              addBlastCell(index);
+            }
+          } else {
+            for (let lineCol = 0; lineCol < COLS; lineCol++) {
+              const index = row * COLS + lineCol;
+              if (!isPlayableIndex(index)) continue;
+              lineCells.push(index);
+              addBlastCell(index);
+            }
+          }
+          triggerBoardBurst(lineCells, false);
+        }
+      }
+
+      if (generation !== specialResolutionGenerationRef.current) return;
+      applyGravityAndFillNow(
+        currentBoard,
+        Array.from(resolvedMatches),
+        remainingMoves,
+        specialCreations,
+        Array.from(resolvedCrates),
+        suppressAdjacentCrateHits || activatedSpecials.size > 0,
+        skipMatchedBurst,
+        shatterMatchedCandies,
+      );
+    };
+
+    void resolveSpecials().catch((error) => {
+      console.error('Failed to resolve special candy:', error);
+      if (generation === specialResolutionGenerationRef.current) {
+        setFlyingFishEffect(null);
+        setStripedBeamEffects([]);
+        isAnimatingRef.current = false;
+      }
+    });
+  };
+
+  const finishLevelWin = () => {
+    if (gameOverRef.current) return;
+    setGameOver(true);
+    gameOverRef.current = true;
+    setShowSugarCrush(false);
+    if (levelCompleteAdStartedRef.current) return;
+    levelCompleteAdStartedRef.current = true;
+    void showLevelCompleteInterstitial().then(() => {
+      setCharacterCheerSignal((signal) => signal + 1);
+      setResult('win');
+      soundManager.playWin();
+    });
+  };
+
+  const finishLevelLoss = () => {
+    if (gameOverRef.current) return;
+    setGameOver(true);
+    gameOverRef.current = true;
+    chargeLifeForLoss();
+    setResult('lose');
+    soundManager.playOver();
+  };
+
+  const startSugarCrush = (stableBoard: string[], remainingMoves: number) => {
+    sugarCrushStartedRef.current = true;
+    setShowSugarCrush(true);
+    soundManager.playCombo();
+    triggerHapticImpact(Haptics.ImpactFeedbackStyle.Heavy);
+    const candidates = stableBoard
+      .map((_, index) => index)
+      .filter(
+        (index) =>
+          isPlayableIndex(index) &&
+          !crateRef.current.includes(index) &&
+          Boolean(stableBoard[index]),
+      );
+    for (let index = candidates.length - 1; index > 0; index--) {
+      const swapIndex = Math.floor(Math.random() * (index + 1));
+      [candidates[index], candidates[swapIndex]] = [candidates[swapIndex], candidates[index]];
+    }
+    const convertedIndices = candidates.slice(0, Math.min(remainingMoves, candidates.length));
+    if (convertedIndices.length === 0) {
+      finishLevelWin();
+      return;
+    }
+
+    const sugarBoard = [...stableBoard];
+    convertedIndices.forEach((index) => {
+      const color = candyPoolRef.current[Math.floor(Math.random() * candyPoolRef.current.length)];
+      const roll = Math.random();
+      sugarBoard[index] =
+        roll < 0.42
+          ? `fish_${color}`
+          : `striped_${roll < 0.71 ? 'h' : 'v'}_${color}`;
+    });
+    boardRef.current = sugarBoard;
+    setBoard(sugarBoard);
+    setMoves(0);
+    movesRef.current = 0;
+    applyGravityAndFill(sugarBoard, convertedIndices, 0, [], [], true, true);
+  };
+
+  const finishStableBoard = (stableBoard: string[], remainingMoves: number) => {
+    const cratesComplete =
+      objectiveRef.current === 'collect' || crateHitPointsRef.current.size === 0;
+    const collectionComplete =
+      objectiveRef.current === 'crates' || collectionRemainingRef.current <= 0;
+    if (cratesComplete && collectionComplete) {
+      if (remainingMoves > 0 && !sugarCrushStartedRef.current) {
+        startSugarCrush(stableBoard, remainingMoves);
+      } else {
+        finishLevelWin();
+      }
+      return;
+    }
+    if (remainingMoves <= 0) finishLevelLoss();
+  };
 
   const deactivateBooster = () => {
     activeBoosterRef.current = null;
@@ -2375,6 +3311,7 @@ export default function GameScreen() {
   };
 
   const completeHandSwap = (firstIndex: number, secondIndex: number) => {
+    cascadeCountRef.current = 1;
     const currentBoard = [...boardRef.current];
     const swappedCandyIds = [...candyIdsRef.current];
     const swappedBoard = [...currentBoard];
@@ -2443,6 +3380,7 @@ export default function GameScreen() {
     const currentBoard = boardRef.current;
     const isCrate = crateRef.current.includes(index);
     if (index < 0 || index >= currentBoard.length) return;
+    if (!isPlayableIndex(index)) return;
 
     if (booster === 'hand') {
       if (isCrate || !currentBoard[index]) return;
@@ -2571,11 +3509,17 @@ export default function GameScreen() {
     soundManager.playBlast();
 
     const blastBoard = [...boardRef.current];
+    const targetCandyColor = getCandyColor(targetColor) || targetColor;
     const matchedIndices: number[] = [bombIndex];
     const targetIndices: number[] = [];
 
     blastBoard.forEach((candy, idx) => {
-      if (candy === targetColor && idx !== bombIndex && !crateRef.current.includes(idx)) {
+      if (
+        getCandyColor(candy || '') === targetCandyColor &&
+        idx !== bombIndex &&
+        isPlayableIndex(idx) &&
+        !crateRef.current.includes(idx)
+      ) {
         matchedIndices.push(idx);
         targetIndices.push(idx);
       }
@@ -2706,7 +3650,7 @@ export default function GameScreen() {
           }
 
           const targetStagger = Math.min(32, 900 / Math.max(1, targetIndices.length - 1));
-          const beamColor = CANDY_PARTICLE_COLORS[targetColor] || '#FFEA00';
+          const beamColor = CANDY_PARTICLE_COLORS[targetCandyColor] || '#FFEA00';
           const fireballs: ColorBombFireball[] = [];
           const cracks: ColorBombCrack[] = [];
           const beamAnimations: Animated.CompositeAnimation[] = [];
@@ -2755,7 +3699,10 @@ export default function GameScreen() {
             if (!beamsFinished || generation !== targetFlightGeneration.current) return;
             setMatchedIndicesState(matchedIndices);
             setShatteringIndices(matchedIndices);
-            triggerCandyShatter(targetIndices, blastBoard);
+            triggerCandyShatter(
+              targetIndices.filter((index) => !isColorSpecial(blastBoard[index] || '')),
+              blastBoard,
+            );
             Animated.delay(Math.max(0, 1800 - (Date.now() - activationStartedAt))).start(() => {
               if (generation === targetFlightGeneration.current) {
                 detonateBlast(hoverX, hoverY);
@@ -2779,7 +3726,7 @@ export default function GameScreen() {
     if (direction === 'DOWN' && row < ROWS - 1) targetIndex = startIndex + COLS;
 
     if (targetIndex === -1) return -1;
-    const blocked = new Set(crateRef.current);
+    const blocked = getBlockedCellSet();
     if (blocked.has(startIndex) || blocked.has(targetIndex)) return -1;
 
     return targetIndex;
@@ -2788,6 +3735,7 @@ export default function GameScreen() {
   const handleSwipeMove = (startIndex: number, direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => {
     const targetIndex = getSwapTarget(startIndex, direction);
     if (targetIndex === -1) return;
+    cascadeCountRef.current = 1;
 
     const currentBoard = [...boardRef.current];
     const currentCandyIds = [...candyIdsRef.current];
@@ -2817,79 +3765,21 @@ export default function GameScreen() {
         useNativeDriver: true,
       }),
     ]).start(() => {
-      if (piece1 === 'fish' || piece2 === 'fish') {
-        const fishIndex = piece1 === 'fish' ? startIndex : targetIndex;
-        const swapOtherIndex = piece1 === 'fish' ? targetIndex : startIndex;
+      if (isColorSpecial(piece1) && isColorSpecial(piece2)) {
         clearDrag();
-
-        const clearsRow = direction === 'LEFT' || direction === 'RIGHT';
-        const blastIndices = new Set<number>();
-        const directCrateHits = new Set<number>();
-        const pendingSpecials: number[] = [];
-        const queuedSpecials = new Set<number>();
-        const triggeredSpecials = new Set<number>();
-
-        const addBlastIndex = (index: number) => {
-          if (index < 0 || index >= currentBoard.length) return;
-          blastIndices.add(index);
-
-          if (crateRef.current.includes(index)) {
-            directCrateHits.add(index);
-            return;
-          }
-
-          const item = currentBoard[index];
-          if ((item === 'fish' || item === 'bomb') && !queuedSpecials.has(index)) {
-            queuedSpecials.add(index);
-            pendingSpecials.push(index);
-          }
-        };
-
-        addBlastIndex(fishIndex);
-        addBlastIndex(swapOtherIndex);
-
-        while (pendingSpecials.length > 0) {
-          const specialIndex = pendingSpecials.shift()!;
-          if (triggeredSpecials.has(specialIndex)) continue;
-          triggeredSpecials.add(specialIndex);
-
-          if (currentBoard[specialIndex] === 'fish') {
-            if (clearsRow) {
-              const row = Math.floor(specialIndex / COLS);
-              for (let col = 0; col < COLS; col++) {
-                addBlastIndex(row * COLS + col);
-              }
-            } else {
-              const col = specialIndex % COLS;
-              for (let row = 0; row < ROWS; row++) {
-                addBlastIndex(row * COLS + col);
-              }
-            }
-          } else if (currentBoard[specialIndex] === 'bomb') {
-            const targetColor = Array.from(blastIndices)
-              .filter((index) => !crateRef.current.includes(index))
-              .map((index) => currentBoard[index])
-              .find((item) => item && item !== 'bomb' && item !== 'fish');
-
-            if (targetColor) {
-              currentBoard.forEach((item, index) => {
-                if (item === targetColor && !crateRef.current.includes(index)) {
-                  addBlastIndex(index);
-                }
-              });
-            }
-          }
-        }
-
-        const nextMoves = Math.max(0, movesRef.current - 1);
-        setMoves(nextMoves);
-        applyGravityAndFill(
-          currentBoard,
-          Array.from(blastIndices),
-          nextMoves,
-          [],
-          Array.from(directCrateHits),
-        );
+        const swapped = [...currentBoard];
+        const swappedCandyIds = [...currentCandyIds];
+        swapped[startIndex] = piece2;
+        swapped[targetIndex] = piece1;
+        [swappedCandyIds[startIndex], swappedCandyIds[targetIndex]] = [
+          swappedCandyIds[targetIndex],
+          swappedCandyIds[startIndex],
+        ];
+        const remainingMoves = Math.max(0, movesRef.current - 1);
+        boardRef.current = swapped;
+        candyIdsRef.current = swappedCandyIds;
+        setBoard(swapped);
+        applyGravityAndFill(swapped, [startIndex, targetIndex], remainingMoves);
         return;
       }
       if (piece1 === 'bomb' || piece2 === 'bomb') {
@@ -3291,6 +4181,9 @@ export default function GameScreen() {
   }
   if (screen === 'home') {
     const currentMap = MAP_CONFIGS[0];
+    const visibleLevelCount = Math.max(currentMap.points.length, highestUnlockedLevel);
+    const mapPageCount = Math.ceil(visibleLevelCount / currentMap.points.length);
+    const mapContentHeight = MAP_H * mapPageCount;
     return (
       <View style={styles.homeScreen}>
         <StatusBar barStyle="dark-content" translucent backgroundColor="transparent" />
@@ -3381,16 +4274,31 @@ export default function GameScreen() {
 
         <ScrollView
           style={StyleSheet.absoluteFill}
-          contentContainerStyle={{ height: MAP_H }}
+          contentContainerStyle={{ height: mapContentHeight }}
           showsVerticalScrollIndicator={false}
           bounces={false}
         >
-          <View style={{ width: MAP_W, height: MAP_H, position: 'relative' }}>
-            {currentMap.points.slice(0, 11).map((pt, idx) => {
+          <View style={{ width: MAP_W, height: mapContentHeight, position: 'relative' }}>
+            {Array.from({ length: mapPageCount - 1 }, (_, index) => index + 1).map((page) => (
+              <Image
+                key={`map-page-background-${page}`}
+                source={currentMap.bg}
+                style={{
+                  position: 'absolute',
+                  top: page * MAP_H,
+                  width: MAP_W,
+                  height: MAP_H,
+                }}
+                resizeMode="stretch"
+              />
+            ))}
+            {Array.from({ length: visibleLevelCount }, (_, idx) => {
+              const pt = currentMap.points[idx % currentMap.points.length];
               const spotSize = 42;
               const levelId = idx + 1;
+              const page = Math.floor(idx / currentMap.points.length);
               const origLeft = pt.x * MAP_W - spotSize / 2;
-              const origTop = pt.y * MAP_H - spotSize / 2;
+              const origTop = page * MAP_H + pt.y * MAP_H - spotSize / 2;
               const isUnlocked = levelProgressLoaded && levelId <= highestUnlockedLevel;
               const isCurrentLevel = levelProgressLoaded && levelId === highestUnlockedLevel;
               const markerStyle = {
@@ -3897,7 +4805,14 @@ export default function GameScreen() {
           </View>
 
           <View style={styles.headerCenter}>
-            <Text style={styles.levelOverline}>LEVEL {currentLevel}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 }}>
+              <Text style={styles.levelOverline}>LEVEL {currentLevel}</Text>
+              {lvlCfg.isHardLevel ? (
+                <Text style={{ color: '#FF8D36', fontSize: 10, fontWeight: '900', textShadowColor: '#54220B', textShadowRadius: 4 }}>
+                  HARD LEVEL
+                </Text>
+              ) : null}
+            </View>
             <View style={styles.starProgressTrack}>
               <View
                 style={[
@@ -3924,9 +4839,19 @@ export default function GameScreen() {
             <View style={styles.centerHudBottom}>
               <View style={styles.targetPocket}>
                 <View pointerEvents="none" style={styles.pocketGloss} />
-                <Text style={styles.pocketLabel}>TARGET</Text>
+                <Text style={styles.pocketLabel}>
+                  {lvlCfg.objective === 'collect'
+                    ? `COLLECT ${lvlCfg.collectionColor.toUpperCase()}`
+                    : lvlCfg.objective === 'hybrid'
+                      ? `HYBRID · ${collectionRemaining}`
+                      : 'CLEAR CRATES'}
+                </Text>
                 <Image
-                  source={TARGET_ASSETS[(lvlCfg as any).targetType || 'crate']}
+                  source={
+                    lvlCfg.objective === 'crates'
+                      ? TARGET_ASSETS.crate
+                      : CANDY_ASSETS[lvlCfg.collectionColor]
+                  }
                   style={styles.targetHudImage}
                   resizeMode="contain"
                 />
@@ -4144,18 +5069,155 @@ export default function GameScreen() {
           </Animated.View>
         ))}
 
+            {stripedBeamEffects.map((beam) => {
+              const isRow = beam.direction === 'row';
+              const opacity = beam.progress.interpolate({
+                inputRange: [0, 0.08, 0.82, 1],
+                outputRange: [0, 1, 0.92, 0],
+              });
+              const scale = beam.progress.interpolate({
+                inputRange: [0, 0.18, 1],
+                outputRange: [0.08, 1, 1.08],
+              });
+              return (
+                <Animated.View
+                  key={beam.id}
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    left: isRow ? 0 : beam.index * tileSize + tileSize / 2 - 7,
+                    top: isRow ? beam.index * tileSize + tileSize / 2 - 7 : 0,
+                    width: isRow ? boardWidth : 14,
+                    height: isRow ? 14 : boardHeight,
+                    opacity,
+                    zIndex: 1000,
+                    elevation: 20,
+                    transform: isRow ? [{ scaleX: scale }] : [{ scaleY: scale }],
+                  }}
+                >
+                  <View
+                    style={{
+                      position: 'absolute',
+                      left: isRow ? 0 : 3,
+                      top: isRow ? 3 : 0,
+                      width: isRow ? '100%' : 8,
+                      height: isRow ? 8 : '100%',
+                      borderRadius: 8,
+                      backgroundColor: beam.color,
+                      shadowColor: beam.color,
+                      shadowOpacity: 1,
+                      shadowRadius: 14,
+                      elevation: 16,
+                    }}
+                  />
+                  <View
+                    style={{
+                      position: 'absolute',
+                      left: isRow ? 0 : 5,
+                      top: isRow ? 5 : 0,
+                      width: isRow ? '100%' : 4,
+                      height: isRow ? 4 : '100%',
+                      borderRadius: 4,
+                      backgroundColor: '#FFFFFF',
+                    }}
+                  />
+                </Animated.View>
+              );
+            })}
+
+            {flyingFishEffect ? (
+              <Animated.View
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  left: (flyingFishEffect.sourceIndex % COLS) * tileSize,
+                  top: Math.floor(flyingFishEffect.sourceIndex / COLS) * tileSize,
+                  width: tileSize,
+                  height: tileSize,
+                  zIndex: 1200,
+                  elevation: 24,
+                  shadowColor: CANDY_PARTICLE_COLORS[flyingFishEffect.color] || '#FFFFFF',
+                  shadowOpacity: 1,
+                  shadowRadius: 14,
+                  transform: [
+                    {
+                      translateX: flyingFishEffect.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [
+                          0,
+                          ((flyingFishEffect.targetIndex % COLS) -
+                            (flyingFishEffect.sourceIndex % COLS)) *
+                            tileSize,
+                        ],
+                      }),
+                    },
+                    {
+                      translateY: flyingFishEffect.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [
+                          0,
+                          (Math.floor(flyingFishEffect.targetIndex / COLS) -
+                            Math.floor(flyingFishEffect.sourceIndex / COLS)) *
+                            tileSize,
+                        ],
+                      }),
+                    },
+                    {
+                      scale: flyingFishEffect.progress.interpolate({
+                        inputRange: [0, 0.45, 1],
+                        outputRange: [0.9, 1.22, 0.82],
+                      }),
+                    },
+                    {
+                      rotate: flyingFishEffect.progress.interpolate({
+                        inputRange: [0, 0.5, 1],
+                        outputRange: ['-8deg', '8deg', '0deg'],
+                      }),
+                    },
+                  ],
+                }}
+              >
+                {renderCandyAppearance(`fish_${flyingFishEffect.color}`, tileSize)}
+              </Animated.View>
+            ) : null}
+
             {board.map((item, index) => {
               const candyId = candyIdsRef.current[index] || '';
               const isMatched = matchedIndicesSet.has(index);
               const isShattering = isMatched && shatteringIndicesSet.has(index);
+              const row = Math.floor(index / COLS);
+              const col = index % COLS;
+              const isActive = boardMask[index] === 1;
+              const isActiveAt = (neighborRow: number, neighborCol: number) =>
+                neighborRow >= 0 &&
+                neighborRow < ROWS &&
+                neighborCol >= 0 &&
+                neighborCol < COLS &&
+                boardMask[neighborRow * COLS + neighborCol] === 1;
+              const outerEdges = {
+                top: !isActiveAt(row - 1, col),
+                right: !isActiveAt(row, col + 1),
+                bottom: !isActiveAt(row + 1, col),
+                left: !isActiveAt(row, col - 1),
+              };
               return (
                 <CandyTile
                   key={candyId || `slot-${index}`}
                   index={index}
                   item={item}
+                  isPlayable={isActive}
+                  isFlying={flyingFishEffect?.sourceIndex === index}
+                  outerEdges={outerEdges}
+                  outerCorners={{
+                    topLeft: outerEdges.top && outerEdges.left,
+                    topRight: outerEdges.top && outerEdges.right,
+                    bottomRight: outerEdges.bottom && outerEdges.right,
+                    bottomLeft: outerEdges.bottom && outerEdges.left,
+                  }}
                   candyId={candyId}
                   isCrate={crateSet.has(index)}
-                  crateSource={TARGET_ASSETS[(lvlCfg as any).targetType || 'crate']}
+                  crateHitPoints={crateHitPointsRef.current.get(index) ?? 1}
+                  crateSource={TARGET_ASSETS[lvlCfg.targetType]}
                   isHandSelected={handFirstIndex === index && activeBooster === 'hand'}
                   isMatched={isMatched}
                   isShattering={isShattering}
@@ -4170,6 +5232,70 @@ export default function GameScreen() {
                 />
               );
             })}
+
+            {comboText ? (
+              <Animated.View
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  top: boardHeight * 0.34,
+                  left: 0,
+                  right: 0,
+                  zIndex: 1400,
+                  alignItems: 'center',
+                  opacity: comboTextAnim,
+                  transform: [
+                    {
+                      scale: comboTextAnim.interpolate({
+                        inputRange: [0, 0.55, 1],
+                        outputRange: [0.55, 1.18, 1],
+                      }),
+                    },
+                  ],
+                }}
+              >
+                <Text
+                  style={{
+                    color: '#FFF26A',
+                    fontSize: Math.max(28, tileSize * 0.62),
+                    fontWeight: '900',
+                    letterSpacing: 2,
+                    textShadowColor: '#FF4D18',
+                    textShadowOffset: { width: 0, height: 3 },
+                    textShadowRadius: 12,
+                  }}
+                >
+                  {comboText}
+                </Text>
+              </Animated.View>
+            ) : null}
+            {showSugarCrush ? (
+              <View
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  top: boardHeight * 0.44,
+                  left: 0,
+                  right: 0,
+                  zIndex: 1500,
+                  alignItems: 'center',
+                }}
+              >
+                <Text
+                  style={{
+                    color: '#FFFFFF',
+                    fontSize: Math.max(25, tileSize * 0.54),
+                    fontWeight: '900',
+                    letterSpacing: 2,
+                    textShadowColor: '#F04BAA',
+                    textShadowOffset: { width: 0, height: 3 },
+                    textShadowRadius: 14,
+                  }}
+                >
+                  SUGAR CRUSH!
+                </Text>
+              </View>
+            ) : null}
 
             {draggedIndex !== null && board[draggedIndex] ? (
               <Animated.View
@@ -4189,19 +5315,7 @@ export default function GameScreen() {
                 ]}
               >
                 <View style={[styles.candyClip, { width: tileSize, height: tileSize }]}>
-                  {board[draggedIndex] === 'bomb' ? (
-                    <Animated.Image
-                      source={CANDY_ASSETS.bomb}
-                      style={[candyImageSize(board[draggedIndex]), { transform: [{ rotate: spinInterpolate }] }]}
-                      resizeMode="stretch"
-                    />
-                  ) : (
-                    <Image
-                      fadeDuration={0}
-                      source={CANDY_ASSETS[board[draggedIndex] as keyof typeof CANDY_ASSETS]}
-                      style={{ width: tileSize * 0.92, height: tileSize * 0.92 }} resizeMode="stretch"
-                    />
-                  )}
+                  {renderCandyAppearance(board[draggedIndex], tileSize, false, spinInterpolate)}
                 </View>
               </Animated.View>
             ) : null}
@@ -4225,19 +5339,7 @@ export default function GameScreen() {
                 ]}
               >
                 <View style={[styles.candyClip, { width: tileSize, height: tileSize }]}>
-                  {board[swapTargetIndex] === 'bomb' ? (
-                    <Animated.Image
-                      source={CANDY_ASSETS.bomb}
-                      style={[candyImageSize(board[swapTargetIndex]), { transform: [{ rotate: spinInterpolate }] }]}
-                      resizeMode="stretch"
-                    />
-                  ) : (
-                    <Image
-                      fadeDuration={0}
-                      source={CANDY_ASSETS[board[swapTargetIndex] as keyof typeof CANDY_ASSETS]}
-                      style={{ width: tileSize * 0.92, height: tileSize * 0.92 }} resizeMode="stretch"
-                    />
-                  )}
+                  {renderCandyAppearance(board[swapTargetIndex], tileSize, false, spinInterpolate)}
                 </View>
               </Animated.View>
             ) : null}
@@ -4471,7 +5573,13 @@ export default function GameScreen() {
           <View style={styles.resultCard}>
             <Text style={styles.resultTitle}>{result === 'win' ? 'LEVEL COMPLETE!' : 'OUT OF MOVES'}</Text>
             <Text style={styles.resultMessage}>
-              {result === 'win' ? 'You cleared every crate!' : `${crateCells.length} crates left. Try again!`}
+              {result === 'win'
+                ? lvlCfg.objective === 'collect'
+                  ? `You collected every ${lvlCfg.collectionColor} candy!`
+                  : lvlCfg.objective === 'hybrid'
+                    ? 'You cleared the crates and collection target!'
+                    : 'You cleared every crate!'
+                : `${targetCount} targets left. Try again!`}
             </Text>
             <Pressable
               onPress={() => {
@@ -4489,20 +5597,19 @@ export default function GameScreen() {
             >
               <Text style={styles.resultPrimaryText}>
                 {result === 'win'
-                  ? currentLevel < GAME_LEVELS.length
-                    ? 'NEXT LEVEL'
-                    : 'LEVEL MAP'
+                  ? 'NEXT LEVEL'
                   : 'PLAY AGAIN'}
               </Text>
             </Pressable>
             <Pressable
               onPress={() => {
                 if (result === 'win') {
-                  const nextLvl = Math.min(
-                    GAME_LEVELS.length,
-                    Math.max(highestUnlockedLevel, currentLevel + 1),
-                  );
+                  const nextLvl = Math.max(highestUnlockedLevel, currentLevel + 1);
                   setCurrentLevel(nextLvl);
+                  setHighestUnlockedLevel(nextLvl);
+                  void AsyncStorage.setItem(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextLvl)).catch((error) => {
+                    console.error('Failed to save unlocked level progress:', error);
+                  });
                 }
                 activeBoosterRef.current = null;
                 setActiveBooster(null);
@@ -6385,30 +7492,55 @@ const styles = StyleSheet.create({
   },
   gameField: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingBottom:55 },
   boardContainer: {
-    backgroundColor: '#087BCC',
-    borderRadius: 18,
-    padding: 3,
-    borderWidth: 4,
-    borderColor: '#49D2FF',
-    elevation: 10,
+    backgroundColor: 'transparent',
+    borderRadius: 0,
+    padding: 7,
+    borderWidth: 0,
+    borderColor: 'transparent',
+    elevation: 0,
     shadowColor: '#00569A',
     shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.5,
+    shadowOpacity: 0,
     shadowRadius: 6,
   },
   board: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    backgroundColor: '#07518B',
-    borderRadius: 12,
-    overflow: 'hidden',
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    borderRadius: 0,
+    overflow: 'visible',
+    elevation: 0,
+    shadowOpacity: 0,
   },
   tile: {
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 0.5,
     borderColor: 'rgba(115, 209, 255, 0.48)',
-    backgroundColor: 'rgba(4, 67, 124, 0.32)',
+    backgroundColor: '#087BCC',
+  },
+  specialCandyGlow: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 999,
+    shadowOpacity: 0.95,
+    shadowRadius: 10,
+    elevation: 5,
+  },
+  stripedCandyWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowOpacity: 0.9,
+    shadowRadius: 7,
+    elevation: 4,
+  },
+  stripedCandyBeam: {
+    position: 'absolute',
+    borderRadius: 8,
+    shadowOpacity: 1,
+    shadowRadius: 9,
+    elevation: 6,
   },
   candyClip: { justifyContent: 'center', alignItems: 'center' },
   hiddenCandy: { opacity: 0 },
