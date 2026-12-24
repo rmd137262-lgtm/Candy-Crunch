@@ -1,7 +1,8 @@
 {
   "expo": {
     "name": "Candy Crunch",
-    "slug": "color-tap-challenge",
+    "slug": "candy-crush-puzzle-game",
+    "owner": "mdrashidmdrashid794s-team",
     "version": "1.0.4",
     "orientation": "portrait",
     "icon": "./assets/images/app_icon.png",
@@ -82,7 +83,7 @@
     },
     "extra": {
       "eas": {
-        "projectId": "1876f689-76d4-465d-b0d9-d3db5a4eae28"
+        "projectId": "2a8db217-971e-46da-9a93-ebbaa8fcf873"
       }
     }
   }
