@@ -34,7 +34,7 @@ class UnityAdsModule : Module() {
         return@AsyncFunction
       }
 
-      if (UnityAds.isInitialized()) {
+      if (UnityAds.isInitialized) {
         promise.resolve(true)
         return@AsyncFunction
       }
@@ -61,7 +61,7 @@ class UnityAdsModule : Module() {
     }
 
     AsyncFunction("loadAd") { adUnitId: String, promise: Promise ->
-      if (!UnityAds.isInitialized()) {
+      if (!UnityAds.isInitialized) {
         promise.reject("E_UNITY_ADS_NOT_INITIALIZED", "Unity Ads is not initialized.", null)
         return@AsyncFunction
       }
@@ -161,11 +161,13 @@ class UnityAdsBannerView(context: Context, appContext: AppContext) : ExpoView(co
   fun loadBanner() {
     val unitId = placementId ?: return
     val activity = appContext.currentActivity ?: return
-    if (!UnityAds.isInitialized() || banner != null) return
+    if (!UnityAds.isInitialized || banner != null) return
 
     val bannerView = BannerView(activity, unitId, UnityBannerSize(320, 50))
     bannerView.setListener(object : BannerView.IListener {
       override fun onBannerLoaded(bannerView: BannerView) = Unit
+
+      override fun onBannerShown(bannerView: BannerView) = Unit
 
       override fun onBannerFailedToLoad(bannerView: BannerView, errorInfo: BannerErrorInfo) {
         Log.e(TAG, "Banner load failed for $unitId: ${errorInfo.errorMessage}")
