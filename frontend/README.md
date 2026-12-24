@@ -25,6 +25,10 @@ In the output, you'll find options to open the app in a
 
 You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
 
+## Unity Ads on Android
+
+Unity Ads is integrated through the local Expo module in `modules/unity-ads` and uses the production Game ID and ad unit IDs in `lib/unityAds.tsx`. The native SDK initializes with test mode disabled. Because this integration includes native Android code, use an Android development or production build; it is unavailable in Expo Go, iOS, and web.
+
 ## Get a fresh project
 
 When you're ready, run:

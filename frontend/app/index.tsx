@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   View,
   Text,
+  TextInput,
   Image,
   TouchableOpacity,
   Pressable,
@@ -18,9 +19,11 @@ import {
   Platform,
   ImageBackground,
   Share,
+  BackHandler,
 } from 'react-native';
 import { Audio } from 'expo-av';
 import * as Haptics from 'expo-haptics';
+import { LinearGradient } from 'expo-linear-gradient';
 import {
   createInterstitialAd,
   createRewardedAd,
@@ -30,6 +33,14 @@ import {
   type InterstitialAdHandle,
   type RewardedAdHandle,
 } from '../lib/rewardedAds';
+import {
+  initializeUnityAds,
+  isUnityAdsAvailable,
+  loadUnityAd,
+  showUnityAd,
+  UNITY_ADS_CONFIG,
+  UnityAdsBanner,
+} from '../lib/unityAds';
 import {
   getBoardProfile,
   getLevelBalance,
@@ -42,6 +53,8 @@ const ZERO_ANIMATION = new Animated.Value(0);
 let ROWS = 9;
 let COLS = 7;
 const STARTING_MOVES = 20;
+const EXTRA_MOVES_AMOUNT = 5;
+const EXTRA_MOVES_COIN_COST = 100;
 const HIGHEST_UNLOCKED_LEVEL_KEY = 'candy-crunch-highest-unlocked-level';
 const PLAYER_INVENTORY_STORAGE_KEY = 'candy-crunch-player-inventory';
 const PLAYER_LIVES_STORAGE_KEY = 'candy-crunch-player-lives';
@@ -57,6 +70,8 @@ const boardHeight = tileSize * 9;
 
 const MAP_W = SCREEN_WIDTH;
 const MAP_H = SCREEN_HEIGHT - 85;
+const MAP_SEAM_HEIGHT = 190;
+const ENABLE_MAP_POSITION_DEBUG = false;
 
 const BASE_CANDIES = ['red', 'blue', 'egg', 'star', 'purple_gold', 'green'];
 
@@ -423,25 +438,96 @@ const darkenHexColor = (color: string) => {
   return `#${channels.join('')}`;
 };
 
+const HOME_MAP_BACKGROUND_NAMES = ['map_bg_1.png', 'map_bg_2.png', 'map_bg_3.png'] as const;
+type HomeMapBackgroundName = (typeof HOME_MAP_BACKGROUND_NAMES)[number];
+type HomeMapPointConfig = { levelId: number; x: number; y: number };
+type HomeMapLevelPoint = HomeMapPointConfig & { tileFromBottom: number };
+
+const MAP_POINTS_BY_BACKGROUND: Record<
+  HomeMapBackgroundName,
+  readonly HomeMapPointConfig[]
+> = {
+  'map_bg_1.png': [
+    { levelId: 1, x: 0.371, y: 0.927 },
+    { levelId: 2, x: 0.538, y: 0.834 },
+    { levelId: 3, x: 0.693, y: 0.764 },
+    { levelId: 4, x: 0.542, y: 0.699 },
+    { levelId: 5, x: 0.364, y: 0.644 },
+    { levelId: 6, x: 0.446, y: 0.558 },
+    { levelId: 7, x: 0.509, y: 0.457 },
+    { levelId: 8, x: 0.508, y: 0.356 },
+    { levelId: 9, x: 0.412, y: 0.246 },
+    { levelId: 10, x: 0.379, y: 0.151 },
+    { levelId: 11, x: 0.536, y: 0.098 },
+    { levelId: 12, x: 0.438, y: 0.006 },
+  ],
+  'map_bg_2.png': [
+    { levelId: 13, x: 0.32, y: 0.931 },
+    { levelId: 14, x: 0.493, y: 0.866 },
+    { levelId: 15, x: 0.673, y: 0.763 },
+    { levelId: 16, x: 0.496, y: 0.693 },
+    { levelId: 17, x: 0.325, y: 0.618 },
+    { levelId: 18, x: 0.455, y: 0.536 },
+    { levelId: 19, x: 0.691, y: 0.49 },
+    { levelId: 20, x: 0.517, y: 0.425 },
+    { levelId: 21, x: 0.342, y: 0.377 },
+    { levelId: 22, x: 0.384, y: 0.29 },
+    { levelId: 23, x: 0.5, y: 0.182 },
+    { levelId: 24, x: 0.414, y: 0.085 },
+  ],
+  'map_bg_3.png': [
+    { levelId: 25, x: 0.287, y: 0.969 },
+    { levelId: 26, x: 0.472, y: 0.862 },
+    { levelId: 27, x: 0.683, y: 0.774 },
+    { levelId: 28, x: 0.49, y: 0.699 },
+    { levelId: 29, x: 0.33, y: 0.618 },
+    { levelId: 30, x: 0.518, y: 0.558 },
+    { levelId: 31, x: 0.658, y: 0.484 },
+    { levelId: 32, x: 0.459, y: 0.429 },
+    { levelId: 33, x: 0.315, y: 0.35 },
+    { levelId: 34, x: 0.511, y: 0.283 },
+    { levelId: 35, x: 0.699, y: 0.209 },
+  ],
+};
+
 const MAP_CONFIGS = [
   {
     name: 'Candy Land',
-    bg: require('../assets/images/map_bg_1.png'),
-    points: [
-      { x: 0.28, y: 0.92 },
-      { x: 0.42, y: 0.85 },
-      { x: 0.62, y: 0.78 },
-      { x: 0.45, y: 0.71 },
-      { x: 0.26, y: 0.64 },
-      { x: 0.24, y: 0.55 },
-      { x: 0.46, y: 0.48 },
-      { x: 0.65, y: 0.41 },
-      { x: 0.72, y: 0.32 },
-      { x: 0.52, y: 0.24 },
-      { x: 0.32, y: 0.16 },
-    ],
+    bg: require('../assets/images/map_bg_3.png'),
+    pointsByBackground: MAP_POINTS_BY_BACKGROUND,
   },
 ];
+
+const HOME_MAP_BACKGROUNDS = [
+  require('../assets/images/map_bg_1.png'),
+  require('../assets/images/map_bg_2.png'),
+  require('../assets/images/map_bg_3.png'),
+];
+const HOME_MAP_CONFIGURED_POINTS: HomeMapLevelPoint[] = HOME_MAP_BACKGROUND_NAMES.flatMap(
+  (backgroundName, tileFromBottom) =>
+    MAP_CONFIGS[0].pointsByBackground[backgroundName].map((point) => ({
+      ...point,
+      tileFromBottom,
+    })),
+);
+const INITIAL_HOME_MAP_LEVEL_COUNT = HOME_MAP_CONFIGURED_POINTS.length;
+
+const getHomeMapPointForLevel = (levelId: number): HomeMapLevelPoint => {
+  const cycleIndex = Math.floor((levelId - 1) / INITIAL_HOME_MAP_LEVEL_COUNT);
+  const point = HOME_MAP_CONFIGURED_POINTS[(levelId - 1) % INITIAL_HOME_MAP_LEVEL_COUNT];
+  return {
+    ...point,
+    levelId: cycleIndex * INITIAL_HOME_MAP_LEVEL_COUNT + point.levelId,
+    tileFromBottom: cycleIndex * HOME_MAP_BACKGROUNDS.length + point.tileFromBottom,
+  };
+};
+
+type HomeMapDebugPoint = {
+  levelId: number;
+  tileFromBottom: number;
+  x: number;
+  y: number;
+};
 
 const TARGET_ASSETS: Record<string, any> = {
   crate: require('../assets/images/target_bakery_crate.png'),
@@ -1113,7 +1199,7 @@ type PlayerLives = {
   count: number;
   nextLifeAt: number | null;
 };
-type RewardedAdPurpose = 'milestone' | 'life-refill';
+type RewardedAdPurpose = 'milestone' | 'life-refill' | 'extra-moves';
 const DEFAULT_PLAYER_INVENTORY: PlayerInventory = {
   coins: 150,
   boosters: { hand: 3, bomb: 2, hammer: 5, colorBomb: 0 },
@@ -1373,8 +1459,36 @@ export default function GameScreen() {
   const [currentLevel, setCurrentLevel] = useState<number>(1);
   const [highestUnlockedLevel, setHighestUnlockedLevel] = useState<number>(1);
   const [levelProgressLoaded, setLevelProgressLoaded] = useState(false);
+  const [debugMapPoints, setDebugMapPoints] = useState<HomeMapDebugPoint[]>(() =>
+    HOME_MAP_CONFIGURED_POINTS.map((point) => ({ ...point })),
+  );
+  const [selectedDebugMapPointId, setSelectedDebugMapPointId] = useState(1);
+  const [debugMapEditMode, setDebugMapEditMode] = useState(false);
+  const [debugMapPanelExpanded, setDebugMapPanelExpanded] = useState(false);
+  const [debugCoordinatesModalVisible, setDebugCoordinatesModalVisible] = useState(false);
+  const [debugCoordinatesOutput, setDebugCoordinatesOutput] = useState('');
+  const nextDebugMapPointIdRef = useRef(INITIAL_HOME_MAP_LEVEL_COUNT + 1);
+  const homeMapScrollRef = useRef<ScrollView | null>(null);
+  const initialHomeMapScrollPendingRef = useRef(true);
+  const mapScrollOffsetRef = useRef(0);
+  const debugMapTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const homeMapPageCount = Math.max(
+    HOME_MAP_BACKGROUNDS.length,
+    getHomeMapPointForLevel(highestUnlockedLevel).tileFromBottom + 1,
+  );
+  const orderedDebugMapPoints = useMemo(
+    () => [...debugMapPoints].sort((a, b) => a.levelId - b.levelId),
+    [debugMapPoints],
+  );
+  const selectedDebugMapPoint =
+    orderedDebugMapPoints.find((point) => point.levelId === selectedDebugMapPointId) ??
+    orderedDebugMapPoints[0];
+  useEffect(() => {
+    if (screen !== 'home') initialHomeMapScrollPendingRef.current = true;
+  }, [screen]);
   const lvlCfg = useMemo(() => generateRuntimeLevel(currentLevel).config, [currentLevel]);
   const [activeModal, setActiveModal] = useState<string | null>(null);
+  const [showQuitConfirmation, setShowQuitConfirmation] = useState(false);
   const [musicMuted, setMusicMuted] = useState(soundManager.getMuted());
   const [musicVolume, setMusicVolume] = useState(soundManager.getMusicVolume());
   const [sfxVolume, setSfxVolume] = useState(soundManager.getSfxVolume());
@@ -1412,12 +1526,40 @@ export default function GameScreen() {
   const [rewardedAdLoaded, setRewardedAdLoaded] = useState(false);
   const [rewardedAdLoading, setRewardedAdLoading] = useState(false);
   const [rewardedAdShowing, setRewardedAdShowing] = useState(false);
+  const [unityAdsInitialized, setUnityAdsInitialized] = useState(false);
+  const [unityRewardedAdLoaded, setUnityRewardedAdLoaded] = useState(false);
+  const [unityRewardedAdLoading, setUnityRewardedAdLoading] = useState(false);
+  const [unityRewardedAdShowing, setUnityRewardedAdShowing] = useState(false);
+  const [unityInterstitialAdLoaded, setUnityInterstitialAdLoaded] = useState(false);
+  const [extraMovesPurchasePending, setExtraMovesPurchasePending] = useState(false);
+  const hasRewardedAdReady = rewardedAdLoaded || unityRewardedAdLoaded;
+  const isRewardedAdLoading = rewardedAdLoading || unityRewardedAdLoading;
+  const isRewardedAdShowing = rewardedAdShowing || unityRewardedAdShowing;
   const [rewardedAdError, setRewardedAdError] = useState<string | null>(null);
   const [rewardToast, setRewardToast] = useState<string | null>(null);
   const [activeBooster, setActiveBooster] = useState<BoosterType | null>(null);
   const [handFirstIndex, setHandFirstIndex] = useState<number | null>(null);
   const [gameOver, setGameOver] = useState<boolean>(false);
   const [result, setResult] = useState<'win' | 'lose' | null>(null);
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (screen !== 'game') return false;
+      if (activeModal !== null) {
+        setActiveModal(null);
+        return true;
+      }
+      if (showQuitConfirmation) {
+        setShowQuitConfirmation(false);
+        return true;
+      }
+      if (result !== null) return true;
+
+      setShowQuitConfirmation(true);
+      return true;
+    });
+
+    return () => subscription.remove();
+  }, [activeModal, result, screen, showQuitConfirmation]);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [swapTargetIndex, setSwapTargetIndex] = useState<number | null>(null);
   const [colorBombFireballs, setColorBombFireballs] = useState<ColorBombFireball[]>([]);
@@ -1468,6 +1610,7 @@ export default function GameScreen() {
   const lossLifeChargedRef = useRef(false);
   const rewardedAdPurposeRef = useRef<RewardedAdPurpose>('milestone');
   const inventoryWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const extraMovesPurchasePendingRef = useRef(false);
   const rewardedAdRef = useRef<RewardedAdHandle | null>(null);
   const interstitialAdRef = useRef<InterstitialAdHandle | null>(null);
   const interstitialAdLoadedRef = useRef(false);
@@ -1549,6 +1692,15 @@ export default function GameScreen() {
     setRewardToast('+1 life earned!');
   };
 
+  const continueWithExtraMoves = () => {
+    const updatedMoves = movesRef.current + EXTRA_MOVES_AMOUNT;
+    movesRef.current = updatedMoves;
+    setMoves(updatedMoves);
+    gameOverRef.current = false;
+    setGameOver(false);
+    setResult(null);
+  };
+
   const chargeLifeForLoss = useCallback(() => {
     if (lossLifeChargedRef.current) return;
     lossLifeChargedRef.current = true;
@@ -1568,6 +1720,11 @@ export default function GameScreen() {
     rewardProcessingRef.current = true;
     if (rewardedAdPurposeRef.current === 'life-refill') {
       creditOneLifeFromAd();
+      rewardProcessingRef.current = false;
+      return;
+    }
+    if (rewardedAdPurposeRef.current === 'extra-moves') {
+      continueWithExtraMoves();
       rewardProcessingRef.current = false;
       return;
     }
@@ -1606,6 +1763,39 @@ export default function GameScreen() {
   });
 
   const showRewardedAd = async () => {
+    if (unityRewardedAdLoaded && !unityRewardedAdShowing) {
+      rewardEarnedInCurrentAdRef.current = false;
+      setRewardToast(null);
+      setUnityRewardedAdLoaded(false);
+      setUnityRewardedAdShowing(true);
+      setRewardedAdError(null);
+      try {
+        const completed = await showUnityAd(UNITY_ADS_CONFIG.rewardedPlacementId);
+        if (completed) {
+          rewardEarnedInCurrentAdRef.current = true;
+          await handleEarnedRewardRef.current();
+        } else {
+          setRewardToast(
+            rewardedAdPurposeRef.current === 'life-refill'
+              ? 'Ad not completed. Your lives were not refilled.'
+              : 'No reward this time. Complete the next ad to earn progress.',
+          );
+        }
+      } catch (error) {
+        console.error('Failed to show Unity rewarded ad:', error);
+        setRewardedAdError('Could not show the ad. Please try again.');
+      } finally {
+        rewardEarnedInCurrentAdRef.current = false;
+        setUnityRewardedAdShowing(false);
+        void loadUnityAd(UNITY_ADS_CONFIG.rewardedPlacementId)
+          .then(() => setUnityRewardedAdLoaded(true))
+          .catch((error: unknown) => {
+            console.error('Failed to reload Unity rewarded ad:', error);
+          });
+      }
+      return;
+    }
+
     const ad = rewardedAdRef.current;
     if (!ad || !rewardedAdLoaded || rewardedAdShowing) return;
     rewardEarnedInCurrentAdRef.current = false;
@@ -1669,6 +1859,69 @@ export default function GameScreen() {
       }
     });
   };
+
+  const showTransitionInterstitial = async () => {
+    if (!unityInterstitialAdLoaded) {
+      return showLevelCompleteInterstitial();
+    }
+
+    setUnityInterstitialAdLoaded(false);
+    try {
+      await showUnityAd(UNITY_ADS_CONFIG.interstitialPlacementId);
+      return true;
+    } catch (error) {
+      console.error('Failed to show Unity level-complete interstitial:', error);
+      return showLevelCompleteInterstitial();
+    } finally {
+      void loadUnityAd(UNITY_ADS_CONFIG.interstitialPlacementId)
+        .then(() => setUnityInterstitialAdLoaded(true))
+        .catch((error: unknown) => {
+          console.error('Failed to reload Unity interstitial:', error);
+        });
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    if (Platform.OS !== 'android' || !isUnityAdsAvailable()) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void initializeUnityAds()
+      .then((initialized) => {
+        if (!initialized || cancelled) return;
+        setUnityAdsInitialized(true);
+        setUnityRewardedAdLoading(true);
+
+        void loadUnityAd(UNITY_ADS_CONFIG.rewardedPlacementId)
+          .then(() => {
+            if (!cancelled) setUnityRewardedAdLoaded(true);
+          })
+          .catch((error: unknown) => {
+            console.error('Failed to preload Unity rewarded ad:', error);
+          })
+          .finally(() => {
+            if (!cancelled) setUnityRewardedAdLoading(false);
+          });
+
+        void loadUnityAd(UNITY_ADS_CONFIG.interstitialPlacementId)
+          .then(() => {
+            if (!cancelled) setUnityInterstitialAdLoaded(true);
+          })
+          .catch((error: unknown) => {
+            console.error('Failed to preload Unity interstitial:', error);
+          });
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) console.error('Failed to initialize Unity Ads:', error);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -3204,7 +3457,7 @@ export default function GameScreen() {
     setShowSugarCrush(false);
     if (levelCompleteAdStartedRef.current) return;
     levelCompleteAdStartedRef.current = true;
-    void showLevelCompleteInterstitial().then(() => {
+    void showTransitionInterstitial().then(() => {
       setCharacterCheerSignal((signal) => signal + 1);
       setResult('win');
       soundManager.playWin();
@@ -4099,6 +4352,23 @@ export default function GameScreen() {
     setActiveBooster(null);
     setHandFirstIndex(null);
     setActiveModal(null);
+    setShowQuitConfirmation(false);
+    setScreen('home');
+  };
+
+  const handleResultHome = () => {
+    if (result === 'win') {
+      const nextLvl = Math.max(highestUnlockedLevel, currentLevel + 1);
+      setCurrentLevel(nextLvl);
+      setHighestUnlockedLevel(nextLvl);
+      void AsyncStorage.setItem(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextLvl)).catch((error) => {
+        console.error('Failed to save unlocked level progress:', error);
+      });
+    }
+    activeBoosterRef.current = null;
+    setActiveBooster(null);
+    setHandFirstIndex(null);
+    setResult(null);
     setScreen('home');
   };
 
@@ -4154,10 +4424,145 @@ export default function GameScreen() {
     }
   };
 
+  const buyExtraMovesWithCoins = async () => {
+    if (!inventoryLoaded || extraMovesPurchasePendingRef.current) return;
+    const currentCoins = coinsRef.current;
+    if (currentCoins < EXTRA_MOVES_COIN_COST) {
+      alert('Not enough coins.');
+      return;
+    }
+
+    extraMovesPurchasePendingRef.current = true;
+    setExtraMovesPurchasePending(true);
+    const nextInventory: PlayerInventory = {
+      coins: currentCoins - EXTRA_MOVES_COIN_COST,
+      boosters: { ...boosterCountsRef.current },
+      adsWatchedCount: adsWatchedCountRef.current,
+    };
+    try {
+      await persistPlayerInventory(nextInventory);
+      coinsRef.current = nextInventory.coins;
+      setCoins(nextInventory.coins);
+      continueWithExtraMoves();
+    } catch (error) {
+      console.error('Failed to buy extra moves with coins:', error);
+      alert('Your purchase could not be saved. Please try again.');
+    } finally {
+      extraMovesPurchasePendingRef.current = false;
+      setExtraMovesPurchasePending(false);
+    }
+  };
+
+  const handlePurchaseExtraMoves = () => {
+    // TODO: Connect Google Play Billing here later.
+    alert('In-app purchases coming soon! Please use Coins or Watch Ad for now.');
+  };
+
+  const watchAdForExtraMoves = () => {
+    if (!hasRewardedAdReady || isRewardedAdShowing) return;
+    rewardedAdPurposeRef.current = 'extra-moves';
+    setRewardToast(null);
+    void showRewardedAd();
+  };
+
   const watchAdForLives = () => {
     rewardedAdPurposeRef.current = 'life-refill';
     setRewardToast(null);
     void showRewardedAd();
+  };
+
+  const changeDebugMapPoint = (direction: -1 | 1) => {
+    if (!ENABLE_MAP_POSITION_DEBUG || orderedDebugMapPoints.length === 0) return;
+    const selectedIndex = orderedDebugMapPoints.findIndex(
+      (point) => point.levelId === selectedDebugMapPointId,
+    );
+    const startIndex = selectedIndex < 0 ? 0 : selectedIndex;
+    const nextIndex =
+      (startIndex + direction + orderedDebugMapPoints.length) % orderedDebugMapPoints.length;
+    setSelectedDebugMapPointId(orderedDebugMapPoints[nextIndex].levelId);
+  };
+
+  const addDebugMapPoint = () => {
+    if (!ENABLE_MAP_POSITION_DEBUG) return;
+    const pointId = nextDebugMapPointIdRef.current;
+    nextDebugMapPointIdRef.current += 1;
+    setDebugMapPoints((points) => [
+      ...points,
+      {
+        levelId: pointId,
+        tileFromBottom: selectedDebugMapPoint?.tileFromBottom ?? 0,
+        x: 0.5,
+        y: 0.5,
+      },
+    ]);
+    setSelectedDebugMapPointId(pointId);
+    setDebugMapEditMode(true);
+    setDebugMapPanelExpanded(false);
+  };
+
+  const deleteDebugMapPoint = () => {
+    if (
+      !ENABLE_MAP_POSITION_DEBUG ||
+      !selectedDebugMapPoint ||
+      orderedDebugMapPoints.length <= 1
+    ) {
+      return;
+    }
+    const selectedIndex = orderedDebugMapPoints.findIndex(
+      (point) => point.levelId === selectedDebugMapPoint.levelId,
+    );
+    const nextPoint =
+      selectedIndex === 0
+        ? orderedDebugMapPoints[1]
+        : orderedDebugMapPoints[selectedIndex - 1];
+    setDebugMapPoints((points) =>
+      points.filter((point) => point.levelId !== selectedDebugMapPoint.levelId),
+    );
+    setSelectedDebugMapPointId(nextPoint.levelId);
+  };
+
+  const showDebugMapCoordinates = () => {
+    if (!ENABLE_MAP_POSITION_DEBUG) return;
+    const coordinates = `const MAP_POINTS_BY_BACKGROUND = {\n${HOME_MAP_BACKGROUND_NAMES.map(
+      (backgroundName, backgroundIndex) => {
+        const points = orderedDebugMapPoints
+          .filter(
+            (point) =>
+              Math.min(point.tileFromBottom, HOME_MAP_BACKGROUNDS.length - 1) ===
+              backgroundIndex,
+          )
+          .map(
+            (point) =>
+              `    { levelId: ${point.levelId}, x: ${point.x.toFixed(3)}, y: ${point.y.toFixed(3)} }`,
+          );
+        return `  '${backgroundName}': [\n${points.join(',\n')}\n  ]`;
+      },
+    ).join(',\n')}\n};`;
+
+    console.log('Updated map coordinates grouped by background:\n', coordinates);
+    setDebugCoordinatesOutput(coordinates);
+    setDebugCoordinatesModalVisible(true);
+  };
+
+  const placeSelectedDebugMapPoint = (pageX: number, pageY: number) => {
+    if (!ENABLE_MAP_POSITION_DEBUG || !debugMapEditMode || !selectedDebugMapPoint) return;
+    const contentY = mapScrollOffsetRef.current + pageY;
+    const pageIndex = Math.floor(contentY / MAP_H);
+    const tileFromBottom = homeMapPageCount - 1 - pageIndex;
+    const mapX = Math.max(0, Math.min(1, pageX / MAP_W));
+    const mapY = Math.max(0, Math.min(1, (contentY - pageIndex * MAP_H) / MAP_H));
+    setDebugMapPoints((points) =>
+      points.map((point) =>
+        point.levelId === selectedDebugMapPoint.levelId
+          ? {
+              ...point,
+              tileFromBottom,
+              x: Math.round(mapX * 1000) / 1000,
+              y: Math.round(mapY * 1000) / 1000,
+            }
+          : point,
+      ),
+    );
   };
 
    if (isLoading) {
@@ -4180,19 +4585,36 @@ export default function GameScreen() {
     );
   }
   if (screen === 'home') {
-    const currentMap = MAP_CONFIGS[0];
-    const visibleLevelCount = Math.max(currentMap.points.length, highestUnlockedLevel);
-    const mapPageCount = Math.ceil(visibleLevelCount / currentMap.points.length);
+    const visibleLevelCount = Math.max(
+      INITIAL_HOME_MAP_LEVEL_COUNT,
+      highestUnlockedLevel,
+    );
+    const mapPageCount = homeMapPageCount;
     const mapContentHeight = MAP_H * mapPageCount;
+    const debugPointIds = new Set(debugMapPoints.map((point) => point.levelId));
+    const progressionPointEntries = Array.from(
+      { length: Math.max(0, highestUnlockedLevel - INITIAL_HOME_MAP_LEVEL_COUNT) },
+      (_, index) => {
+        const levelId = INITIAL_HOME_MAP_LEVEL_COUNT + index + 1;
+        return getHomeMapPointForLevel(levelId);
+      },
+    ).filter((point) => !debugPointIds.has(point.levelId));
+    const mapLevelPoints = ENABLE_MAP_POSITION_DEBUG
+      ? [...orderedDebugMapPoints, ...progressionPointEntries].map((point) => ({
+          ...point,
+          pageIndex: mapPageCount - 1 - point.tileFromBottom,
+        }))
+      : Array.from({ length: visibleLevelCount }, (_, index) => {
+          const levelId = index + 1;
+          const point = getHomeMapPointForLevel(levelId);
+          return {
+            ...point,
+            pageIndex: mapPageCount - 1 - point.tileFromBottom,
+          };
+        });
     return (
       <View style={styles.homeScreen}>
         <StatusBar barStyle="dark-content" translucent backgroundColor="transparent" />
-        <Image
-          source={currentMap.bg}
-          style={[StyleSheet.absoluteFillObject, { width: '100%', height: '100%' }]}
-          resizeMode="stretch"
-          fadeDuration={0}
-        />
         <View
           style={[
             styles.homeHeader,
@@ -4229,6 +4651,23 @@ export default function GameScreen() {
               <Text style={styles.homeLevelBadgeText}>{highestUnlockedLevel}</Text>
             </View>
           </View>
+          {ENABLE_MAP_POSITION_DEBUG ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                debugMapPanelExpanded
+                  ? 'Hide map position editor'
+                  : 'Show map position editor'
+              }
+              accessibilityState={{ expanded: debugMapPanelExpanded }}
+              onPress={() => setDebugMapPanelExpanded((expanded) => !expanded)}
+              style={styles.mapDebugHeaderToggle}
+            >
+              <Text style={styles.mapDebugHeaderToggleText}>
+                {debugMapEditMode ? 'MAP ON' : 'MAP'}
+              </Text>
+            </Pressable>
+          ) : null}
           <View style={styles.homeHeaderActions}>
             <TouchableOpacity
               accessibilityRole="button"
@@ -4273,32 +4712,170 @@ export default function GameScreen() {
         </View>
 
         <ScrollView
-          style={StyleSheet.absoluteFill}
-          contentContainerStyle={{ height: mapContentHeight }}
+          ref={homeMapScrollRef}
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              flex: 1,
+              bottom: 86 + (Platform.OS === 'ios' ? 34 : 24),
+            },
+          ]}
+          contentContainerStyle={{ height: mapContentHeight, minHeight: mapContentHeight }}
+          scrollEnabled={true}
           showsVerticalScrollIndicator={false}
           bounces={false}
+          scrollEventThrottle={16}
+          onContentSizeChange={() => {
+            if (!initialHomeMapScrollPendingRef.current || !homeMapScrollRef.current) return;
+            homeMapScrollRef.current.scrollToEnd({ animated: false });
+            initialHomeMapScrollPendingRef.current = false;
+          }}
+          onScroll={(event) => {
+            mapScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+          }}
         >
-          <View style={{ width: MAP_W, height: mapContentHeight, position: 'relative' }}>
+          <View
+            style={{ width: MAP_W, height: mapContentHeight, position: 'relative' }}
+            onPointerDown={
+              ENABLE_MAP_POSITION_DEBUG
+                ? (event) => {
+                    if (!debugMapEditMode) return;
+                    debugMapTouchStartRef.current = {
+                      x: event.nativeEvent.pageX,
+                      y: event.nativeEvent.pageY,
+                    };
+                  }
+                : undefined
+            }
+            onPointerUp={
+              ENABLE_MAP_POSITION_DEBUG
+                ? (event) => {
+                    const touchStart = debugMapTouchStartRef.current;
+                    debugMapTouchStartRef.current = null;
+                    if (!debugMapEditMode || !touchStart) return;
+                    const { pageX, pageY } = event.nativeEvent;
+                    if (Math.hypot(pageX - touchStart.x, pageY - touchStart.y) > 12) return;
+                    placeSelectedDebugMapPoint(pageX, pageY);
+                  }
+                : undefined
+            }
+          >
+            {Array.from({ length: mapPageCount }, (_, page) => {
+              const tileIndex = mapPageCount - 1 - page;
+              return (
+                <Image
+                  key={`map-page-background-${page}`}
+                  source={HOME_MAP_BACKGROUNDS[tileIndex % HOME_MAP_BACKGROUNDS.length]}
+                  style={{
+                    position: 'absolute',
+                    top: page * MAP_H,
+                    width: MAP_W,
+                    height: MAP_H,
+                  }}
+                  resizeMode="stretch"
+                  fadeDuration={0}
+                />
+              );
+            })}
             {Array.from({ length: mapPageCount - 1 }, (_, index) => index + 1).map((page) => (
-              <Image
-                key={`map-page-background-${page}`}
-                source={currentMap.bg}
-                style={{
-                  position: 'absolute',
-                  top: page * MAP_H,
-                  width: MAP_W,
-                  height: MAP_H,
-                }}
-                resizeMode="stretch"
-              />
+              <View
+                key={`map-seam-transition-${page}`}
+                pointerEvents="none"
+                style={[
+                  styles.mapSeamTransition,
+                  {
+                    top: page * MAP_H - MAP_SEAM_HEIGHT / 2,
+                    width: MAP_W,
+                    height: MAP_SEAM_HEIGHT,
+                  },
+                ]}
+              >
+                <LinearGradient
+                  colors={[
+                    'rgba(190, 239, 251, 0)',
+                    'rgba(190, 239, 251, 0.14)',
+                    'rgba(148, 225, 246, 0.36)',
+                    'rgba(148, 225, 246, 0.62)',
+                    'rgba(148, 225, 246, 0.36)',
+                    'rgba(190, 239, 251, 0.14)',
+                    'rgba(190, 239, 251, 0)',
+                  ]}
+                  locations={[0, 0.12, 0.28, 0.5, 0.72, 0.88, 1]}
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={styles.mapSeamMist}
+                />
+                <View
+                  style={[
+                    styles.mapSeamCloud,
+                    { left: -MAP_W * 0.08, top: 26, width: MAP_W * 0.55 },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.mapSeamCloud,
+                    styles.mapSeamCloudLower,
+                    { left: MAP_W * 0.2, top: 17, width: MAP_W * 0.32 },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.mapSeamCloud,
+                    { right: -MAP_W * 0.08, bottom: 18, width: MAP_W * 0.5 },
+                  ]}
+                />
+                <LinearGradient
+                  colors={['#E6F9FD', '#B5ECF8', '#E6F9FD']}
+                  start={{ x: 0, y: 0.4 }}
+                  end={{ x: 1, y: 0.6 }}
+                  style={[
+                    styles.mapSeamRiverBank,
+                    {
+                      top: (MAP_SEAM_HEIGHT - 68) / 2,
+                      transform: [{ rotate: '-3.5deg' }],
+                    },
+                  ]}
+                />
+                <LinearGradient
+                  colors={['#D6F5FC', '#80D8F1', '#A8E8F8', '#D6F5FC']}
+                  start={{ x: 0, y: 0.3 }}
+                  end={{ x: 1, y: 0.8 }}
+                  style={[
+                    styles.mapSeamRiver,
+                    {
+                      top: (MAP_SEAM_HEIGHT - 50) / 2,
+                      transform: [{ rotate: '-3.5deg' }],
+                    },
+                  ]}
+                />
+                <View
+                  style={[styles.mapSeamWaveHighlight, { left: '12%', top: 82 }]}
+                />
+                <View
+                  style={[
+                    styles.mapSeamWaveHighlight,
+                    styles.mapSeamWaveHighlightShort,
+                    { right: '16%', top: 102 },
+                  ]}
+                />
+                {[0, 1, 2, 3, 4].map((foamIndex) => (
+                  <View
+                    key={`map-seam-foam-${page}-${foamIndex}`}
+                    style={[
+                      styles.mapSeamFoam,
+                      {
+                        left: `${8 + foamIndex * 21}%`,
+                        top: foamIndex % 2 === 0 ? 82 : 103,
+                      },
+                    ]}
+                  />
+                ))}
+              </View>
             ))}
-            {Array.from({ length: visibleLevelCount }, (_, idx) => {
-              const pt = currentMap.points[idx % currentMap.points.length];
+            {mapLevelPoints.map(({ levelId, pageIndex, x, y }) => {
               const spotSize = 42;
-              const levelId = idx + 1;
-              const page = Math.floor(idx / currentMap.points.length);
-              const origLeft = pt.x * MAP_W - spotSize / 2;
-              const origTop = page * MAP_H + pt.y * MAP_H - spotSize / 2;
+              const origLeft = x * MAP_W - spotSize / 2;
+              const origTop = pageIndex * MAP_H + y * MAP_H - spotSize / 2;
               const isUnlocked = levelProgressLoaded && levelId <= highestUnlockedLevel;
               const isCurrentLevel = levelProgressLoaded && levelId === highestUnlockedLevel;
               const markerStyle = {
@@ -4310,6 +4887,10 @@ export default function GameScreen() {
               };
               const markerContent = (
                 <>
+                  {ENABLE_MAP_POSITION_DEBUG &&
+                  selectedDebugMapPoint?.levelId === levelId ? (
+                    <View pointerEvents="none" style={styles.mapDebugSelectedRing} />
+                  ) : null}
                   {isCurrentLevel && (
                     <Animated.View
                       pointerEvents="none"
@@ -4381,8 +4962,14 @@ export default function GameScreen() {
               return (
                 <TouchableOpacity
                   key={`lvl_${levelId}`}
-                  disabled={!isUnlocked}
+                  disabled={!isUnlocked && !ENABLE_MAP_POSITION_DEBUG}
                   activeOpacity={isUnlocked ? 0.8 : 1}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    ENABLE_MAP_POSITION_DEBUG
+                      ? `Edit map position for level ${levelId}`
+                      : `Open level ${levelId}`
+                  }
                   style={{
                     position: 'absolute',
                     left: origLeft,
@@ -4395,6 +4982,15 @@ export default function GameScreen() {
                     opacity: isUnlocked ? 1 : 0.45,
                   }}
                   onPress={() => {
+                    if (ENABLE_MAP_POSITION_DEBUG) {
+                      if (
+                        !debugMapEditMode &&
+                        debugMapPoints.some((point) => point.levelId === levelId)
+                      ) {
+                        setSelectedDebugMapPointId(levelId);
+                      }
+                      return;
+                    }
                     if (isUnlocked) startLevel(levelId);
                   }}
                 >
@@ -4420,6 +5016,130 @@ export default function GameScreen() {
             })}
           </View>
         </ScrollView>
+
+        {ENABLE_MAP_POSITION_DEBUG && debugMapPanelExpanded && selectedDebugMapPoint ? (
+          <View
+            style={[
+              styles.mapDebugPanel,
+              {
+                top:
+                  Platform.OS === 'ios'
+                    ? 116
+                    : (StatusBar.currentHeight ?? 0) + 78,
+              },
+            ]}
+          >
+            <View style={styles.mapDebugTopRow}>
+              <Text style={styles.mapDebugTitle}>
+                POINT {String(orderedDebugMapPoints.findIndex(
+                  (point) => point.levelId === selectedDebugMapPoint.levelId,
+                ) + 1).padStart(2, '0')} / {orderedDebugMapPoints.length}
+              </Text>
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityState={{ checked: debugMapEditMode }}
+                accessibilityLabel={`Map edit mode ${debugMapEditMode ? 'on' : 'off'}`}
+                onPress={() => {
+                  setDebugMapEditMode((enabled) => !enabled);
+                  setDebugMapPanelExpanded(false);
+                  debugMapTouchStartRef.current = null;
+                }}
+                style={[
+                  styles.mapDebugModeButton,
+                  debugMapEditMode && styles.mapDebugModeButtonActive,
+                ]}
+              >
+                <Text style={styles.mapDebugButtonText}>
+                  {debugMapEditMode ? 'EDIT ON' : 'EDIT OFF'}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Previous map point"
+                onPress={() => changeDebugMapPoint(-1)}
+                style={styles.mapDebugNavButton}
+              >
+                <Text style={styles.mapDebugButtonText}>‹ PREV</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Next map point"
+                onPress={() => changeDebugMapPoint(1)}
+                style={styles.mapDebugNavButton}
+              >
+                <Text style={styles.mapDebugButtonText}>NEXT ›</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Add map point"
+                onPress={addDebugMapPoint}
+                style={styles.mapDebugAddButton}
+              >
+                <Text style={styles.mapDebugButtonText}>+ ADD</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Delete selected map point"
+                accessibilityState={{ disabled: orderedDebugMapPoints.length <= 1 }}
+                disabled={orderedDebugMapPoints.length <= 1}
+                onPress={deleteDebugMapPoint}
+                style={[
+                  styles.mapDebugDeleteButton,
+                  orderedDebugMapPoints.length <= 1 && styles.mapDebugDisabledButton,
+                ]}
+              >
+                <Text style={styles.mapDebugButtonText}>− DEL</Text>
+              </Pressable>
+            </View>
+            <View style={styles.mapDebugBottomRow}>
+              <Text selectable style={styles.mapDebugCoordinates}>
+                {`${HOME_MAP_BACKGROUND_NAMES[Math.min(selectedDebugMapPoint.tileFromBottom, HOME_MAP_BACKGROUND_NAMES.length - 1)]} · X ${(selectedDebugMapPoint.x * 100).toFixed(1)}% · Y ${(selectedDebugMapPoint.y * 100).toFixed(1)}%`}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="View and copy all map coordinates grouped by background"
+                onPress={showDebugMapCoordinates}
+                style={styles.mapDebugCopyButton}
+              >
+                <Text style={styles.mapDebugCopyText}>COPY / VIEW</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+        {ENABLE_MAP_POSITION_DEBUG ? (
+          <Modal
+            visible={debugCoordinatesModalVisible}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setDebugCoordinatesModalVisible(false)}
+          >
+            <View style={styles.mapCoordinatesModalOverlay}>
+              <View style={styles.mapCoordinatesModalCard}>
+                <Text style={styles.mapCoordinatesModalTitle}>MAP POSITION COORDINATES</Text>
+                <Text style={styles.mapCoordinatesModalHint}>
+                  Long-press to select and copy; the full array is also in the console.
+                </Text>
+                <TextInput
+                  accessibilityLabel="Selectable map coordinates grouped by image"
+                  value={debugCoordinatesOutput}
+                  multiline
+                  editable={false}
+                  selectTextOnFocus
+                  scrollEnabled
+                  textAlignVertical="top"
+                  style={styles.mapCoordinatesModalInput}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setDebugCoordinatesModalVisible(false)}
+                  style={styles.mapCoordinatesModalCloseButton}
+                >
+                  <Text style={styles.mapCoordinatesModalCloseText}>CLOSE</Text>
+                </Pressable>
+              </View>
+            </View>
+          </Modal>
+        ) : null}
 
         <View
           style={[
@@ -4547,18 +5267,28 @@ export default function GameScreen() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     accessibilityRole="button"
-                    disabled={!rewardedAdLoaded || rewardedAdShowing}
+                    disabled={
+                      (!rewardedAdLoaded && !unityRewardedAdLoaded) ||
+                      rewardedAdShowing ||
+                      unityRewardedAdShowing
+                    }
                     onPress={watchAdForLives}
-                    style={[styles.rewardWatchButton, (!rewardedAdLoaded || rewardedAdShowing) && styles.rewardWatchButtonDisabled]}
+                    style={[
+                      styles.rewardWatchButton,
+                      ((!rewardedAdLoaded && !unityRewardedAdLoaded) ||
+                        rewardedAdShowing ||
+                        unityRewardedAdShowing) &&
+                        styles.rewardWatchButtonDisabled,
+                    ]}
                   >
                     <View pointerEvents="none" style={styles.rewardWatchGloss} />
                     <Text style={styles.rewardWatchIcon}>▶</Text>
                     <Text style={styles.rewardWatchText}>
-                      {rewardedAdShowing
+                      {rewardedAdShowing || unityRewardedAdShowing
                         ? 'Ad in progress...'
-                        : rewardedAdLoaded
+                        : rewardedAdLoaded || unityRewardedAdLoaded
                           ? 'Watch Ad for +1 Life'
-                          : rewardedAdLoading
+                          : rewardedAdLoading || unityRewardedAdLoading
                             ? 'Loading Ad...'
                             : 'Ad unavailable'}
                     </Text>
@@ -4733,7 +5463,12 @@ export default function GameScreen() {
               <TouchableOpacity
                 accessibilityRole="button"
                 accessibilityLabel="Watch rewarded ad to earn one progress"
-                disabled={!inventoryLoaded || !rewardedAdLoaded || rewardedAdShowing}
+                disabled={
+                  !inventoryLoaded ||
+                  (!rewardedAdLoaded && !unityRewardedAdLoaded) ||
+                  rewardedAdShowing ||
+                  unityRewardedAdShowing
+                }
                 activeOpacity={0.82}
                 onPress={() => {
                   rewardedAdPurposeRef.current = 'milestone';
@@ -4741,18 +5476,21 @@ export default function GameScreen() {
                 }}
                 style={[
                   styles.rewardWatchButton,
-                  (!inventoryLoaded || !rewardedAdLoaded || rewardedAdShowing) &&
+                  (!inventoryLoaded ||
+                    (!rewardedAdLoaded && !unityRewardedAdLoaded) ||
+                    rewardedAdShowing ||
+                    unityRewardedAdShowing) &&
                     styles.rewardWatchButtonDisabled,
                 ]}
               >
                 <View pointerEvents="none" style={styles.rewardWatchGloss} />
                 <Text style={styles.rewardWatchIcon}>▶</Text>
                 <Text style={styles.rewardWatchText}>
-                  {rewardedAdShowing
+                  {rewardedAdShowing || unityRewardedAdShowing
                     ? 'Ad in progress...'
-                    : rewardedAdLoaded
+                    : rewardedAdLoaded || unityRewardedAdLoaded
                       ? 'Watch Ad (+1)'
-                      : rewardedAdLoading || !inventoryLoaded
+                      : rewardedAdLoading || unityRewardedAdLoading || !inventoryLoaded
                         ? 'Loading Ad...'
                         : 'Ad unavailable'}
                 </Text>
@@ -4787,7 +5525,7 @@ export default function GameScreen() {
       />
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         <ImageBackground
-          source={require('../assets/images/map_bg_3.png')}
+          source={require('../assets/images/gameplay_map_bg.png')}
           resizeMode="stretch"
           style={StyleSheet.absoluteFillObject}
         />
@@ -5570,9 +6308,18 @@ export default function GameScreen() {
 
       {result ? (
         <View style={styles.resultOverlay}>
-          <View style={styles.resultCard}>
-            <Text style={styles.resultTitle}>{result === 'win' ? 'LEVEL COMPLETE!' : 'OUT OF MOVES'}</Text>
-            <Text style={styles.resultMessage}>
+          <View style={[styles.resultCard, result === 'lose' && styles.outOfMovesCard]}>
+            {result === 'lose' ? (
+              <LinearGradient
+                colors={['#FF6A9B', '#D64DCE', '#8B5CF6']}
+                style={styles.outOfMovesTitleBar}
+              >
+                <Text style={[styles.resultTitle, styles.outOfMovesTitle]}>OUT OF MOVES</Text>
+              </LinearGradient>
+            ) : (
+              <Text style={styles.resultTitle}>LEVEL COMPLETE!</Text>
+            )}
+            <Text style={[styles.resultMessage, result === 'lose' && styles.outOfMovesMessage]}>
               {result === 'win'
                 ? lvlCfg.objective === 'collect'
                   ? `You collected every ${lvlCfg.collectionColor} candy!`
@@ -5581,49 +6328,218 @@ export default function GameScreen() {
                     : 'You cleared every crate!'
                 : `${targetCount} targets left. Try again!`}
             </Text>
-            <Pressable
-              onPress={() => {
-                if (result === 'win') {
-                  nextLevel();
-                } else if (livesRef.current.count <= 0) {
-                  setResult(null);
-                  setScreen('home');
-                  setActiveModal('lives');
-                } else {
-                  resetGame(currentLevel);
-                }
-              }}
-              style={styles.resultPrimary}
-            >
-              <Text style={styles.resultPrimaryText}>
-                {result === 'win'
-                  ? 'NEXT LEVEL'
-                  : 'PLAY AGAIN'}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                if (result === 'win') {
-                  const nextLvl = Math.max(highestUnlockedLevel, currentLevel + 1);
-                  setCurrentLevel(nextLvl);
-                  setHighestUnlockedLevel(nextLvl);
-                  void AsyncStorage.setItem(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextLvl)).catch((error) => {
-                    console.error('Failed to save unlocked level progress:', error);
-                  });
-                }
-                activeBoosterRef.current = null;
-                setActiveBooster(null);
-                setHandFirstIndex(null);
-                setResult(null);
-                setScreen('home');
-              }}
-              style={styles.resultSecondary}
-            >
-              <Text style={styles.resultSecondaryText}>HOME</Text>
-            </Pressable>
+            {result === 'lose' ? (
+              <>
+                <View style={styles.resultBoosterRow}>
+                  <View style={styles.resultBoosterItem}>
+                    <View style={[styles.resultBoosterBadge, styles.resultColorBombBadge]}>
+                      {renderBoosterIcon('colorBomb', 14)}
+                    </View>
+                    <Text style={styles.resultBoosterLabel}>COLOR</Text>
+                  </View>
+                  <View style={styles.resultBoosterItem}>
+                    <View style={[styles.resultBoosterBadge, styles.resultBombBadge]}>
+                      {renderBoosterIcon('bomb', 14)}
+                    </View>
+                    <Text style={styles.resultBoosterLabel}>BOMB</Text>
+                  </View>
+                  <View style={styles.resultBoosterItem}>
+                    <View style={[styles.resultBoosterBadge, styles.resultHammerBadge]}>
+                      {renderBoosterIcon('hammer', 14)}
+                    </View>
+                    <Text style={styles.resultBoosterLabel}>HAMMER</Text>
+                  </View>
+                  <View style={styles.resultBoosterItem}>
+                    <View style={[styles.resultBoosterBadge, styles.resultHandBadge]}>
+                      {renderBoosterIcon('hand', 14)}
+                    </View>
+                    <Text style={styles.resultBoosterLabel}>HAND</Text>
+                  </View>
+                  <View style={styles.resultBoosterItem}>
+                    <View style={[styles.resultBoosterBadge, styles.resultMovesBadge]}>
+                      <Text style={styles.resultMovesBadgeText}>+5</Text>
+                    </View>
+                    <Text style={styles.resultBoosterLabel}>MOVES</Text>
+                  </View>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Watch an ad for five extra moves"
+                  disabled={!hasRewardedAdReady || isRewardedAdShowing}
+                  onPress={watchAdForExtraMoves}
+                  style={[
+                    styles.resultOptionButton,
+                    (!hasRewardedAdReady || isRewardedAdShowing) &&
+                      styles.resultOfferDisabled,
+                  ]}
+                >
+                  <LinearGradient
+                    colors={['#63E56C', '#20C55A', '#0C9B50']}
+                    style={styles.resultOptionGradient}
+                  >
+                    <View style={styles.resultOptionIcon}>
+                      <Text style={styles.resultOptionIconText}>▶</Text>
+                    </View>
+                    <View style={styles.resultOptionCopy}>
+                      <Text style={styles.resultOptionTitle}>WATCH AD FOR +5 MOVES</Text>
+                      <Text style={styles.resultOptionSubtitle}>
+                        {isRewardedAdShowing
+                          ? 'AD IN PROGRESS...'
+                          : hasRewardedAdReady
+                            ? 'VIDEO READY'
+                            : isRewardedAdLoading
+                              ? 'LOADING VIDEO...'
+                              : 'AD NOT READY'}
+                      </Text>
+                    </View>
+                  </LinearGradient>
+                </Pressable>
+                {!hasRewardedAdReady && rewardedAdError ? (
+                  <Text style={styles.resultAdStatus}>{rewardedAdError}</Text>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={
+                    !inventoryLoaded ||
+                    coins < EXTRA_MOVES_COIN_COST ||
+                    extraMovesPurchasePending
+                  }
+                  onPress={() => {
+                    void buyExtraMovesWithCoins();
+                  }}
+                  style={[
+                    styles.resultOptionButton,
+                    (!inventoryLoaded ||
+                      coins < EXTRA_MOVES_COIN_COST ||
+                      extraMovesPurchasePending) &&
+                      styles.resultOfferDisabled,
+                  ]}
+                >
+                  <LinearGradient
+                    colors={['#FFE975', '#FFC62E', '#F3A900']}
+                    style={styles.resultOptionGradient}
+                  >
+                    <View style={styles.resultOptionIcon}>
+                      <Text style={styles.resultOptionIconText}>🪙</Text>
+                    </View>
+                    <View style={styles.resultOptionCopy}>
+                      <Text style={[styles.resultOptionTitle, styles.resultCoinTitle]}>
+                        USE COINS FOR +5 MOVES
+                      </Text>
+                      <Text style={[styles.resultOptionSubtitle, styles.resultCoinSubtitle]}>
+                        {extraMovesPurchasePending
+                          ? 'SAVING...'
+                          : !inventoryLoaded
+                            ? 'LOADING COINS...'
+                            : coins < EXTRA_MOVES_COIN_COST
+                              ? `NEED ${EXTRA_MOVES_COIN_COST} · HAVE ${coins}`
+                              : `${coins} COINS · ${EXTRA_MOVES_COIN_COST} REQUIRED`}
+                      </Text>
+                    </View>
+                  </LinearGradient>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Buy a continue, coming soon"
+                  onPress={handlePurchaseExtraMoves}
+                  style={[styles.resultOptionButton, styles.resultPurchaseButton]}
+                >
+                  <LinearGradient
+                    colors={['#FF8BC2', '#E44FAD', '#A64DE0']}
+                    style={styles.resultOptionGradient}
+                  >
+                    <View style={styles.resultOptionIcon}>
+                      <Text style={styles.resultOptionIconText}>💎</Text>
+                    </View>
+                    <View style={styles.resultOptionCopy}>
+                      <Text style={styles.resultOptionTitle}>BUY CONTINUE</Text>
+                      <Text style={styles.resultOptionSubtitle}>COMING SOON</Text>
+                    </View>
+                  </LinearGradient>
+                </Pressable>
+                <View style={styles.resultFooterRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      if (livesRef.current.count <= 0) {
+                        setResult(null);
+                        setScreen('home');
+                        setActiveModal('lives');
+                      } else {
+                        resetGame(currentLevel);
+                      }
+                    }}
+                    style={[styles.resultFooterButton, styles.resultPlayAgainButton]}
+                  >
+                    <Text style={[styles.resultFooterText, styles.resultPlayAgainText]}>
+                      PLAY AGAIN
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleResultHome}
+                    style={[styles.resultFooterButton, styles.resultHomeButton]}
+                  >
+                    <Text style={[styles.resultFooterText, styles.resultHomeText]}>HOME</Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <Pressable onPress={nextLevel} style={styles.resultPrimary}>
+                  <Text style={styles.resultPrimaryText}>NEXT LEVEL</Text>
+                </Pressable>
+                <Pressable onPress={handleResultHome} style={styles.resultSecondary}>
+                  <Text style={styles.resultSecondaryText}>HOME</Text>
+                </Pressable>
+              </>
+            )}
           </View>
         </View>
       ) : null}
+
+      <Modal
+        visible={showQuitConfirmation}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowQuitConfirmation(false)}
+      >
+        <View style={styles.quitConfirmBackdrop}>
+          <View style={styles.quitConfirmCard}>
+            <LinearGradient
+              colors={['#FF6A9B', '#D64DCE', '#8B5CF6']}
+              style={styles.quitConfirmTitleBar}
+            >
+              <Text style={styles.quitConfirmTitle}>QUIT LEVEL?</Text>
+            </LinearGradient>
+            <Text style={styles.quitConfirmMessage}>Leave this level and return to the map?</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setShowQuitConfirmation(false)}
+              style={styles.quitConfirmButton}
+            >
+              <LinearGradient
+                colors={['#63E56C', '#20C55A', '#0C9B50']}
+                style={styles.quitConfirmButtonGradient}
+              >
+                <Text style={styles.quitConfirmButtonText}>KEEP PLAYING</Text>
+              </LinearGradient>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={handleExitLevel}
+              style={styles.quitConfirmButton}
+            >
+              <LinearGradient
+                colors={['#FF9BC8', '#E44FAD', '#A64DE0']}
+                style={styles.quitConfirmButtonGradient}
+              >
+                <Text style={styles.quitConfirmButtonText}>QUIT TO HOME MAP</Text>
+              </LinearGradient>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={activeModal === 'settings'}
@@ -5749,7 +6665,9 @@ export default function GameScreen() {
                   accessibilityLabel="Restart level"
                   onPress={() => {
                     setActiveModal(null);
-                    resetGame(currentLevel);
+                    void showTransitionInterstitial().then(() => {
+                      resetGame(currentLevel);
+                    });
                   }}
                   style={[styles.pauseIconButton, styles.pauseRestartButton]}
                 >
@@ -6211,6 +7129,19 @@ export default function GameScreen() {
           />
         </View>
       ) : null}
+      {unityAdsInitialized && Platform.OS === 'android' ? (
+        <UnityAdsBanner
+          style={{
+            position: 'absolute',
+            bottom: 112,
+            left: 0,
+            right: 0,
+            height: 50,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -6280,6 +7211,208 @@ const styles = StyleSheet.create({
     textShadowRadius: 4,
   },
   homeScreen: { flex: 1, overflow: 'hidden', backgroundColor: '#F6AFCB' },
+  mapSeamTransition: { position: 'absolute', left: 0, zIndex: 4, elevation: 4, overflow: 'hidden' },
+  mapSeamMist: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
+  mapSeamCloud: {
+    position: 'absolute',
+    height: 45,
+    borderRadius: 28,
+    backgroundColor: 'rgba(248, 254, 255, 0.9)',
+  },
+  mapSeamCloudLower: { height: 30, opacity: 0.68 },
+  mapSeamRiver: {
+    position: 'absolute',
+    left: '-15%',
+    top: 43,
+    width: '130%',
+    height: 50,
+    borderRadius: 40,
+    borderWidth: 3,
+    borderColor: 'rgba(238, 253, 255, 0.9)',
+    shadowColor: '#59BDE0',
+    shadowOpacity: 0.38,
+    shadowRadius: 8,
+    elevation: 5,
+  },
+  mapSeamRiverBank: {
+    position: 'absolute',
+    left: '-18%',
+    top: 34,
+    width: '136%',
+    height: 68,
+    borderRadius: 42,
+    borderWidth: 3,
+    borderColor: 'rgba(255, 255, 255, 0.78)',
+    shadowColor: '#67CBE8',
+    shadowOpacity: 0.28,
+    shadowRadius: 8,
+  },
+  mapSeamWaveHighlight: {
+    position: 'absolute',
+    width: '47%',
+    height: 5,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.75)',
+    transform: [{ rotate: '-2deg' }],
+  },
+  mapSeamWaveHighlightShort: { width: '25%', opacity: 0.8, transform: [{ rotate: '2deg' }] },
+  mapSeamFoam: {
+    position: 'absolute',
+    width: 23,
+    height: 8,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    transform: [{ rotate: '-12deg' }],
+  },
+  mapDebugHeaderToggle: {
+    minWidth: 44,
+    height: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 5,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: '#B7F0F8',
+    backgroundColor: '#3F9AB8',
+  },
+  mapDebugHeaderToggleText: { color: '#FFFFFF', fontSize: 8, fontWeight: '900' },
+  mapDebugPanel: {
+    position: 'absolute',
+    left: 8,
+    right: 8,
+    zIndex: 45,
+    elevation: 18,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#A8E5F5',
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+  },
+  mapDebugTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 3,
+  },
+  mapDebugTitle: { color: '#287A9B', fontSize: 8, fontWeight: '900' },
+  mapDebugCoordinates: {
+    color: '#4C6570',
+    flex: 1,
+    fontSize: 8,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  mapDebugBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 4,
+  },
+  mapDebugModeButton: {
+    paddingHorizontal: 5,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#DCEEF3',
+  },
+  mapDebugModeButtonActive: { backgroundColor: '#8DDCF2' },
+  mapDebugNavButton: {
+    paddingHorizontal: 5,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#DDF5FC',
+  },
+  mapDebugAddButton: {
+    paddingHorizontal: 5,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#D9F2D8',
+  },
+  mapDebugDeleteButton: {
+    paddingHorizontal: 5,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#FCE4E4',
+  },
+  mapDebugDisabledButton: { opacity: 0.45 },
+  mapDebugButtonText: { color: '#286E88', fontSize: 7, fontWeight: '900' },
+  mapDebugCopyButton: {
+    minWidth: 68,
+    alignItems: 'center',
+    paddingHorizontal: 5,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#286E88',
+  },
+  mapDebugCopyText: { color: '#FFFFFF', fontSize: 6, fontWeight: '900', textAlign: 'center' },
+  mapCoordinatesModalOverlay: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 18,
+    backgroundColor: 'rgba(25, 45, 59, 0.68)',
+  },
+  mapCoordinatesModalCard: {
+    width: '100%',
+    maxWidth: 480,
+    height: '82%',
+    maxHeight: 700,
+    padding: 14,
+    borderRadius: 20,
+    borderWidth: 2,
+    borderColor: '#A8E5F5',
+    backgroundColor: '#FFFDF8',
+  },
+  mapCoordinatesModalTitle: {
+    color: '#287A9B',
+    fontSize: 14,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  mapCoordinatesModalHint: {
+    color: '#607884',
+    fontSize: 10,
+    fontWeight: '600',
+    textAlign: 'center',
+    marginTop: 4,
+    marginBottom: 8,
+  },
+  mapCoordinatesModalInput: {
+    flex: 1,
+    minHeight: 220,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#B9DDE7',
+    borderRadius: 12,
+    backgroundColor: '#F3FAFC',
+    color: '#304A55',
+    fontSize: 11,
+    lineHeight: 17,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    includeFontPadding: false,
+  },
+  mapCoordinatesModalCloseButton: {
+    alignSelf: 'center',
+    minWidth: 96,
+    alignItems: 'center',
+    marginTop: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: '#286E88',
+  },
+  mapCoordinatesModalCloseText: { color: '#FFFFFF', fontSize: 11, fontWeight: '900' },
+  mapDebugSelectedRing: {
+    position: 'absolute',
+    left: -5,
+    top: -5,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    borderWidth: 2,
+    borderColor: '#47C7E4',
+    backgroundColor: 'rgba(225, 250, 255, 0.38)',
+  },
   homeHeader: {
     position: 'absolute',
     left: 9,
@@ -7555,7 +8688,7 @@ const styles = StyleSheet.create({
   bottomBar: { paddingVertical: 14, alignItems: 'center', backgroundColor: '#FFE0B2' },
   bottomBarText: { fontSize: 12, fontWeight: '700', color: '#6D4C41' },
 
-    resultOverlay: {
+  resultOverlay: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: 'rgba(0,0,0,0.6)',
     justifyContent: 'center',
@@ -7563,10 +8696,184 @@ const styles = StyleSheet.create({
     zIndex: 200,
   },
   resultCard: { width: '80%', backgroundColor: '#FFF', borderRadius: 20, padding: 24, alignItems: 'center' },
+  outOfMovesCard: {
+    width: '89%',
+    maxWidth: 390,
+    padding: 14,
+    borderRadius: 26,
+    backgroundColor: '#FFF1F8',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    shadowColor: '#8D1451',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.38,
+    shadowRadius: 12,
+    elevation: 16,
+  },
   resultTitle: { fontSize: 24, fontWeight: '900', color: '#E91E63', marginBottom: 8 },
   resultMessage: { fontSize: 14, color: '#666', textAlign: 'center', marginBottom: 20 },
+  outOfMovesTitleBar: {
+    width: '100%',
+    minHeight: 38,
+    borderRadius: 15,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+    elevation: 5,
+  },
+  outOfMovesTitle: { color: '#FFFFFF', fontSize: 19, letterSpacing: 0.5, marginBottom: 0 },
+  outOfMovesMessage: { color: '#793052', fontSize: 12, marginBottom: 9 },
+  resultBoosterRow: {
+    width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 10,
+  },
+  resultBoosterItem: { flex: 1, alignItems: 'center' },
+  resultBoosterBadge: {
+    width: 42,
+    height: 38,
+    borderRadius: 13,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#5E2950',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.22,
+    shadowRadius: 3,
+    elevation: 3,
+  },
+  resultColorBombBadge: { backgroundColor: '#7945C4' },
+  resultBombBadge: { backgroundColor: '#F05A55' },
+  resultHammerBadge: { backgroundColor: '#20B975' },
+  resultHandBadge: { backgroundColor: '#438CE8' },
+  resultMovesBadge: { backgroundColor: '#FFC943' },
+  resultMovesBadgeText: { color: '#7A4300', fontSize: 13, fontWeight: '900' },
+  resultBoosterLabel: {
+    marginTop: 3,
+    color: '#783D64',
+    fontSize: 7.5,
+    fontWeight: '900',
+    letterSpacing: 0.1,
+  },
   resultPrimary: { backgroundColor: '#4CAF50', paddingHorizontal: 30, paddingVertical: 12, borderRadius: 25, marginBottom: 10 },
   resultPrimaryText: { fontSize: 16, fontWeight: '800', color: '#FFF' },
+  resultOptionButton: {
+    width: '100%',
+    borderRadius: 14,
+    overflow: 'hidden',
+    marginBottom: 7,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.92)',
+    elevation: 4,
+    shadowColor: '#71325F',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.22,
+    shadowRadius: 4,
+  },
+  resultOptionGradient: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+  },
+  resultOptionIcon: {
+    width: 27,
+    height: 27,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.32)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 9,
+  },
+  resultOptionIconText: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
+  resultOptionCopy: { flex: 1 },
+  resultOptionTitle: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '900', letterSpacing: 0.2 },
+  resultOptionSubtitle: { color: 'rgba(255,255,255,0.92)', fontSize: 8.5, fontWeight: '800', marginTop: 1 },
+  resultCoinTitle: { color: '#704600' },
+  resultCoinSubtitle: { color: '#815500' },
+  resultOfferDisabled: { opacity: 0.64 },
+  resultAdStatus: { color: '#A94442', fontSize: 9, textAlign: 'center', marginTop: -4, marginBottom: 6 },
+  resultPurchaseButton: {
+    shadowColor: '#9E4085',
+  },
+  resultFooterRow: {
+    width: '100%',
+    flexDirection: 'row',
+    marginTop: 1,
+  },
+  resultFooterButton: {
+    flex: 1,
+    minHeight: 33,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    marginHorizontal: 3,
+  },
+  resultPlayAgainButton: { backgroundColor: '#FFFFFF', borderColor: '#F3B3D0' },
+  resultHomeButton: { backgroundColor: '#FFF4D8', borderColor: '#FFD36A' },
+  resultFooterText: { fontSize: 10, fontWeight: '900', letterSpacing: 0.3 },
+  resultPlayAgainText: { color: '#B33269' },
+  resultHomeText: { color: '#805200' },
+  quitConfirmBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(22, 8, 32, 0.62)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  quitConfirmCard: {
+    width: '100%',
+    maxWidth: 350,
+    padding: 16,
+    borderRadius: 24,
+    alignItems: 'center',
+    backgroundColor: '#FFF2F8',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    elevation: 16,
+    shadowColor: '#32103D',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.36,
+    shadowRadius: 12,
+  },
+  quitConfirmTitleBar: {
+    width: '100%',
+    minHeight: 43,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  quitConfirmTitle: { color: '#FFFFFF', fontSize: 19, fontWeight: '900', letterSpacing: 0.5 },
+  quitConfirmMessage: {
+    color: '#793052',
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+    marginVertical: 13,
+  },
+  quitConfirmButton: {
+    width: '100%',
+    borderRadius: 14,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#FFFFFF',
+    marginBottom: 8,
+    elevation: 4,
+  },
+  quitConfirmButtonGradient: {
+    minHeight: 43,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quitConfirmButtonText: { color: '#FFFFFF', fontSize: 12, fontWeight: '900', letterSpacing: 0.4 },
   resultSecondary: { padding: 8 },
   resultSecondaryText: { fontSize: 14, fontWeight: '700', color: '#888' },
 });

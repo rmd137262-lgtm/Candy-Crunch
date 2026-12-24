@@ -1,0 +1,10 @@
+{
+  "name": "candy-crunch-unity-ads",
+  "version": "1.0.0",
+  "private": true,
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  }
+}
