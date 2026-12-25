@@ -279,33 +279,42 @@ export function BoosterPurchaseModal({
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.quickBackdrop}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close booster offer" onPress={onClose} style={StyleSheet.absoluteFill} />
+        <View style={styles.quickTopControls}>
+          <View style={styles.quickCoinBalance}><Text style={styles.quickCoinBalanceText}>🪙  {coins}</Text></View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close booster offer" onPress={onClose} style={styles.quickCloseButton}>
+            <Text style={styles.quickCloseText}>×</Text>
+          </Pressable>
+        </View>
         <View style={styles.quickCard}>
-          <Text style={styles.quickIcon}>{boosterIcons[booster]}</Text>
-          <Text style={styles.quickTitle}>BOOSTER EMPTY</Text>
-          <Text style={styles.quickSubtitle}>Get a {boosterNames[booster]} to keep crushing!</Text>
-          <TouchableOpacity
-            accessibilityRole="button"
-            disabled={coins < price}
-            onPress={() => onBuyWithCoins(booster, price)}
-            style={[styles.quickAction, coins < price && styles.disabled]}
-          >
-            <Text style={styles.quickActionText}>🪙  BUY FOR {price}  ·  HAVE {coins}</Text>
+          <LinearGradient colors={['#8060E8', '#5736B5']} style={styles.quickTitleBar}>
+            <Text style={styles.quickTitle}>BOOSTER EMPTY</Text>
+          </LinearGradient>
+          <Text style={styles.quickSubtitle}>{boosterNames[booster]}</Text>
+          <View style={styles.quickMainTray}>
+            <Text style={styles.quickIcon}>{boosterIcons[booster]}</Text>
+            <Text style={styles.quickOwned}>×{boosterCount}</Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              disabled={coins < price}
+              onPress={() => onBuyWithCoins(booster, price)}
+              style={[styles.quickAction, coins < price && styles.disabled]}
+            >
+              <Text style={styles.quickActionText}>BUY  ·  🪙 {price}</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.quickAdCard}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              disabled={!rewardAdAvailable}
+              onPress={() => onWatchAd(booster)}
+              style={[styles.quickAdAction, !rewardAdAvailable && styles.disabled]}
+            >
+              <Text style={styles.quickActionText}>▶  Free with ads</Text>
+            </TouchableOpacity>
+          </View>
+          <TouchableOpacity accessibilityRole="button" onPress={onBuyStarter} style={styles.quickStarterPill}>
+            <Text style={styles.quickStarterText}>Get 150 Coins · {starterPriceLabel}</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            accessibilityRole="button"
-            disabled={!rewardAdAvailable}
-            onPress={() => onWatchAd(booster)}
-            style={[styles.quickAction, styles.adAction, !rewardAdAvailable && styles.disabled]}
-          >
-            <Text style={styles.quickActionText}>{rewardAdAvailable ? '▶  WATCH A FREE REWARDED AD' : 'REWARDED AD NOT READY'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity accessibilityRole="button" onPress={onBuyStarter} style={[styles.quickAction, styles.starterAction]}>
-            <Text style={styles.quickActionText}>GET 150 COINS  ·  {starterPriceLabel} STARTER PACK</Text>
-          </TouchableOpacity>
-          <TouchableOpacity accessibilityRole="button" onPress={onClose} style={styles.dismissButton}>
-            <Text style={styles.dismissText}>Maybe later</Text>
-          </TouchableOpacity>
-          <Text style={styles.quickOwned}>Currently owned: {boosterCount}</Text>
         </View>
       </View>
     </Modal>
@@ -383,16 +392,27 @@ const styles = StyleSheet.create({
   toast_cancelled: { backgroundColor: '#9B7332' },
   toast_error: { backgroundColor: '#B93D4B' },
   toastText: { color: '#FFF', textAlign: 'center', fontWeight: '800', fontSize: 11 },
-  quickBackdrop: { flex: 1, backgroundColor: 'rgba(48, 21, 41, 0.76)', alignItems: 'center', justifyContent: 'center', padding: 22 },
-  quickCard: { width: '100%', maxWidth: 370, padding: 19, alignItems: 'center', borderRadius: 27, borderWidth: 3, borderColor: '#FFE38A', backgroundColor: '#FFF8E9', elevation: 16 },
-  quickIcon: { fontSize: 43 },
-  quickTitle: { color: '#B63C64', fontSize: 21, fontWeight: '900', marginTop: 3 },
-  quickSubtitle: { color: '#805367', fontSize: 12, fontWeight: '700', textAlign: 'center', marginVertical: 12 },
-  quickAction: { width: '100%', minHeight: 43, marginTop: 7, alignItems: 'center', justifyContent: 'center', borderRadius: 14, borderWidth: 2, borderColor: '#FFF2B3', backgroundColor: '#ECAE32', elevation: 3 },
+  quickBackdrop: { flex: 1, backgroundColor: 'rgba(34, 15, 79, 0.78)', alignItems: 'center', justifyContent: 'center', padding: 22 },
+  quickTopControls: { position: 'absolute', top: 18, left: 18, right: 18, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  quickCoinBalance: { minHeight: 40, paddingHorizontal: 14, borderRadius: 999, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF4B3', borderWidth: 2, borderColor: '#FFE78A', borderBottomWidth: 4, borderBottomColor: '#C79528', elevation: 6 },
+  quickCoinBalanceText: { color: '#76500A', fontSize: 14, fontWeight: '900' },
+  quickCloseButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: '#E64B86', borderWidth: 3, borderColor: '#FFD8EC', borderBottomWidth: 5, borderBottomColor: '#9F2D63', elevation: 7 },
+  quickCloseText: { color: '#FFF', fontSize: 28, lineHeight: 30, fontWeight: '900' },
+  quickCard: { width: '100%', maxWidth: 350, padding: 10, alignItems: 'center', borderRadius: 24, borderWidth: 4, borderColor: '#58D7DE', backgroundColor: '#FFF9F3', elevation: 16 },
+  quickTitleBar: { width: '100%', height: 42, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  quickIcon: { fontSize: 50 },
+  quickTitle: { color: '#FFF', fontSize: 16, fontWeight: '900' },
+  quickSubtitle: { color: '#65797A', fontSize: 11, fontWeight: '900', textAlign: 'center', marginTop: 7, marginBottom: 4 },
+  quickMainTray: { width: '100%', height: 108, alignItems: 'center', justifyContent: 'center', borderRadius: 18, backgroundColor: '#EFFFFC', borderWidth: 2, borderColor: '#BCEFEB', marginBottom: 25 },
+  quickOwned: { position: 'absolute', right: 14, top: 12, color: '#5A7375', fontSize: 10, fontWeight: '900' },
+  quickAction: { position: 'absolute', bottom: -24, width: '82%', height: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 999, borderWidth: 2, borderColor: '#A9F8C4', borderBottomWidth: 5, borderBottomColor: '#08753A', backgroundColor: '#18AF57', elevation: 5 },
+  quickAdCard: { width: '100%', height: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 12, borderRadius: 18, borderWidth: 3, borderColor: '#BFA0EC', backgroundColor: '#F7F1FF' },
+  quickAdAction: { width: '78%', height: 44, marginBottom: -30, alignItems: 'center', justifyContent: 'center', borderRadius: 999, borderWidth: 2, borderColor: '#D9C4FF', borderBottomWidth: 5, borderBottomColor: '#4E2BA2', backgroundColor: '#7B42D9', elevation: 5 },
+  quickStarterPill: { minHeight: 38, marginTop: 10, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', borderRadius: 999, borderWidth: 2, borderColor: '#FFCAE1', borderBottomWidth: 4, borderBottomColor: '#A92D6B', backgroundColor: '#F85A9B' },
+  quickStarterText: { color: '#FFF', fontSize: 11, fontWeight: '900' },
   adAction: { backgroundColor: '#22AE58' },
   starterAction: { backgroundColor: '#E85C83' },
-  quickActionText: { color: '#FFF', fontSize: 11, fontWeight: '900', textAlign: 'center' },
+  quickActionText: { color: '#FFF', fontSize: 13, fontWeight: '900', textAlign: 'center' },
   dismissButton: { marginTop: 11, padding: 5 },
   dismissText: { color: '#99627A', fontSize: 11, fontWeight: '800', textDecorationLine: 'underline' },
-  quickOwned: { color: '#AA909A', fontSize: 9, marginTop: 3 },
 });

@@ -1555,7 +1555,6 @@ export default function GameScreen() {
   const [unityInterstitialAdLoaded, setUnityInterstitialAdLoaded] = useState(false);
   const [extraMovesPurchasePending, setExtraMovesPurchasePending] = useState(false);
   const hasRewardedAdReady = rewardedAdLoaded || unityRewardedAdLoaded;
-  const isRewardedAdLoading = rewardedAdLoading || unityRewardedAdLoading;
   const isRewardedAdShowing = rewardedAdShowing || unityRewardedAdShowing;
   const [rewardedAdError, setRewardedAdError] = useState<string | null>(null);
   const [rewardToast, setRewardToast] = useState<string | null>(null);
@@ -6582,6 +6581,21 @@ export default function GameScreen() {
 
       {result ? (
         <View style={styles.resultOverlay}>
+          {result === 'lose' ? (
+            <View style={styles.movesTopControls}>
+              <View style={styles.movesCoinBalance}>
+                <Text style={styles.movesCoinBalanceText}>🪙  {coins.toLocaleString('en-IN')}</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close out of moves"
+                onPress={handleResultHome}
+                style={styles.movesCloseButton}
+              >
+                <Text style={styles.movesCloseText}>×</Text>
+              </Pressable>
+            </View>
+          ) : null}
           <View style={[styles.resultCard, result === 'lose' && styles.outOfMovesCard]}>
             {result === 'lose' ? (
               <LinearGradient
@@ -6600,181 +6614,83 @@ export default function GameScreen() {
                   : lvlCfg.objective === 'hybrid'
                     ? 'You cleared the crates and collection target!'
                     : 'You cleared every crate!'
-                : `${targetCount} targets left. Try again!`}
+                : `${targetCount} targets left`}
             </Text>
             {result === 'lose' ? (
               <>
-                <View style={styles.resultBoosterRow}>
-                  <View style={styles.resultBoosterItem}>
-                    <View style={[styles.resultBoosterBadge, styles.resultColorBombBadge]}>
-                      {renderBoosterIcon('colorBomb', 14)}
-                    </View>
-                    <Text style={styles.resultBoosterLabel}>COLOR</Text>
+                <View style={styles.movesMainTray}>
+                  <View style={styles.movesMainIcon}>
+                    <Text style={styles.movesMainIconText}>+5</Text>
+                    <Text style={styles.movesMainIconLabel}>MOVES</Text>
                   </View>
-                  <View style={styles.resultBoosterItem}>
-                    <View style={[styles.resultBoosterBadge, styles.resultBombBadge]}>
-                      {renderBoosterIcon('bomb', 14)}
-                    </View>
-                    <Text style={styles.resultBoosterLabel}>BOMB</Text>
-                  </View>
-                  <View style={styles.resultBoosterItem}>
-                    <View style={[styles.resultBoosterBadge, styles.resultHammerBadge]}>
-                      {renderBoosterIcon('hammer', 14)}
-                    </View>
-                    <Text style={styles.resultBoosterLabel}>HAMMER</Text>
-                  </View>
-                  <View style={styles.resultBoosterItem}>
-                    <View style={[styles.resultBoosterBadge, styles.resultHandBadge]}>
-                      {renderBoosterIcon('hand', 14)}
-                    </View>
-                    <Text style={styles.resultBoosterLabel}>HAND</Text>
-                  </View>
-                  <View style={styles.resultBoosterItem}>
-                    <View style={[styles.resultBoosterBadge, styles.resultMovesBadge]}>
-                      <Text style={styles.resultMovesBadgeText}>+5</Text>
-                    </View>
-                    <Text style={styles.resultBoosterLabel}>MOVES</Text>
-                  </View>
+                  {extraMoves >= EXTRA_MOVES_AMOUNT ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => { void continueWithPurchasedExtraMoves(); }}
+                      style={styles.movesMainTrayButton}
+                    >
+                      <LinearGradient
+                        colors={['#42D77A', '#18AF57', '#08753A']}
+                        style={styles.movesGreenButtonGradient}
+                      >
+                        <Text style={styles.movesGreenButtonText}>Play on  🎟️  +5</Text>
+                      </LinearGradient>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={!inventoryLoaded || coins < EXTRA_MOVES_COIN_COST || extraMovesPurchasePending}
+                      onPress={() => { void buyExtraMovesWithCoins(); }}
+                      style={[
+                        styles.movesMainTrayButton,
+                        (!inventoryLoaded || coins < EXTRA_MOVES_COIN_COST || extraMovesPurchasePending) && styles.resultOfferDisabled,
+                      ]}
+                    >
+                      <LinearGradient
+                        colors={['#42D77A', '#18AF57', '#08753A']}
+                        style={styles.movesGreenButtonGradient}
+                      >
+                        <Text style={styles.movesGreenButtonText}>Play on  🪙  {EXTRA_MOVES_COIN_COST}</Text>
+                      </LinearGradient>
+                    </Pressable>
+                  )}
                 </View>
-                {extraMoves >= EXTRA_MOVES_AMOUNT ? (
+                <View style={styles.movesAdCard}>
+                  <View style={styles.movesAdTray}>
+                    <View style={styles.movesPlusBadge}><Text style={styles.movesPlusText}>+5</Text></View>
+                    <View style={styles.movesAdBooster}>
+                      {renderBoosterIcon('bomb', 20)}
+                      <Text style={styles.movesAdBoosterCount}>×1</Text>
+                    </View>
+                    <Text style={styles.movesAdMovesText}>Moves</Text>
+                  </View>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`Use five purchased extra moves. ${extraMoves} stored moves available.`}
-                    onPress={() => { void continueWithPurchasedExtraMoves(); }}
-                    style={styles.resultOptionButton}
+                    disabled={!hasRewardedAdReady || isRewardedAdShowing}
+                    onPress={watchAdForExtraMoves}
+                    style={[
+                      styles.movesAdButton,
+                      (!hasRewardedAdReady || isRewardedAdShowing) && styles.resultOfferDisabled,
+                    ]}
                   >
-                    <LinearGradient colors={['#FF9BC8', '#E44FAD', '#A64DE0']} style={styles.resultOptionGradient}>
-                      <View style={styles.resultOptionIcon}><Text style={styles.resultOptionIconText}>🎟️</Text></View>
-                      <View style={styles.resultOptionCopy}>
-                        <Text style={styles.resultOptionTitle}>USE PACK MOVES · +5 MOVES</Text>
-                        <Text style={styles.resultOptionSubtitle}>{extraMoves} purchased moves available</Text>
-                      </View>
+                    <LinearGradient
+                      colors={['#A85CF4', '#7B42D9', '#4E2BA2']}
+                      style={styles.movesPurpleButtonGradient}
+                    >
+                      <Text style={styles.movesPurpleButtonText}>▶  Free with ads</Text>
                     </LinearGradient>
                   </Pressable>
-                ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Watch an ad for five extra moves"
-                  disabled={!hasRewardedAdReady || isRewardedAdShowing}
-                  onPress={watchAdForExtraMoves}
-                  style={[
-                    styles.resultOptionButton,
-                    (!hasRewardedAdReady || isRewardedAdShowing) &&
-                      styles.resultOfferDisabled,
-                  ]}
-                >
-                  <LinearGradient
-                    colors={['#63E56C', '#20C55A', '#0C9B50']}
-                    style={styles.resultOptionGradient}
-                  >
-                    <View style={styles.resultOptionIcon}>
-                      <Text style={styles.resultOptionIconText}>▶</Text>
-                    </View>
-                    <View style={styles.resultOptionCopy}>
-                      <Text style={styles.resultOptionTitle}>WATCH AD FOR +5 MOVES</Text>
-                      <Text style={styles.resultOptionSubtitle}>
-                        {isRewardedAdShowing
-                          ? 'AD IN PROGRESS...'
-                          : hasRewardedAdReady
-                            ? 'VIDEO READY'
-                            : isRewardedAdLoading
-                              ? 'LOADING VIDEO...'
-                              : 'AD NOT READY'}
-                      </Text>
-                    </View>
-                  </LinearGradient>
-                </Pressable>
-                {!hasRewardedAdReady && rewardedAdError ? (
-                  <Text style={styles.resultAdStatus}>{rewardedAdError}</Text>
-                ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={
-                    !inventoryLoaded ||
-                    coins < EXTRA_MOVES_COIN_COST ||
-                    extraMovesPurchasePending
-                  }
-                  onPress={() => {
-                    void buyExtraMovesWithCoins();
-                  }}
-                  style={[
-                    styles.resultOptionButton,
-                    (!inventoryLoaded ||
-                      coins < EXTRA_MOVES_COIN_COST ||
-                      extraMovesPurchasePending) &&
-                      styles.resultOfferDisabled,
-                  ]}
-                >
-                  <LinearGradient
-                    colors={['#FFE975', '#FFC62E', '#F3A900']}
-                    style={styles.resultOptionGradient}
-                  >
-                    <View style={styles.resultOptionIcon}>
-                      <Text style={styles.resultOptionIconText}>🪙</Text>
-                    </View>
-                    <View style={styles.resultOptionCopy}>
-                      <Text style={[styles.resultOptionTitle, styles.resultCoinTitle]}>
-                        USE COINS FOR +5 MOVES
-                      </Text>
-                      <Text style={[styles.resultOptionSubtitle, styles.resultCoinSubtitle]}>
-                        {extraMovesPurchasePending
-                          ? 'SAVING...'
-                          : !inventoryLoaded
-                            ? 'LOADING COINS...'
-                            : coins < EXTRA_MOVES_COIN_COST
-                              ? `NEED ${EXTRA_MOVES_COIN_COST} · HAVE ${coins}`
-                              : `${coins} COINS · ${EXTRA_MOVES_COIN_COST} REQUIRED`}
-                      </Text>
-                    </View>
-                  </LinearGradient>
-                </Pressable>
+                </View>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Buy the 19 rupee starter pack with 150 coins"
                   onPress={handlePurchaseExtraMoves}
-                  style={[styles.resultOptionButton, styles.resultPurchaseButton]}
+                  style={styles.movesOfferPill}
                 >
-                  <LinearGradient
-                    colors={['#FF8B69', '#EA5375', '#C42E65']}
-                    style={styles.resultOptionGradient}
-                  >
-                    <View style={styles.resultOptionIcon}>
-                      <Text style={styles.resultOptionIconText}>🪙</Text>
-                    </View>
-                    <View style={styles.resultOptionCopy}>
-                      <Text style={styles.resultOptionTitle}>
-                        GET 150 COINS · {purchaseFlow.getPriceLabel('starter_pack_19')}
-                      </Text>
-                      <Text style={styles.resultOptionSubtitle}>Starter pack · use 100 coins for +5 moves</Text>
-                    </View>
-                  </LinearGradient>
+                  <Text style={styles.movesOfferPillText}>
+                    Get 150 Coins · {purchaseFlow.getPriceLabel('starter_pack_19')}
+                  </Text>
                 </Pressable>
-                <View style={styles.resultFooterRow}>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      if (livesRef.current.count <= 0) {
-                        setResult(null);
-                        setScreen('home');
-                        setActiveModal('lives');
-                      } else {
-                        resetGame(currentLevel);
-                      }
-                    }}
-                    style={[styles.resultFooterButton, styles.resultPlayAgainButton]}
-                  >
-                    <Text style={[styles.resultFooterText, styles.resultPlayAgainText]}>
-                      PLAY AGAIN
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={handleResultHome}
-                    style={[styles.resultFooterButton, styles.resultHomeButton]}
-                  >
-                    <Text style={[styles.resultFooterText, styles.resultHomeText]}>HOME</Text>
-                  </Pressable>
-                </View>
               </>
             ) : (
               <>
@@ -9016,20 +8932,59 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     zIndex: 200,
   },
+  movesTopControls: {
+    position: 'absolute',
+    top: 18,
+    left: 18,
+    right: 18,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  movesCoinBalance: {
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFF4B3',
+    borderWidth: 2,
+    borderColor: '#FFE78A',
+    borderBottomWidth: 4,
+    borderBottomColor: '#C79528',
+    elevation: 6,
+  },
+  movesCoinBalanceText: { color: '#76500A', fontSize: 14, fontWeight: '900' },
+  movesCloseButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#E64B86',
+    borderWidth: 3,
+    borderColor: '#FFD8EC',
+    borderBottomWidth: 5,
+    borderBottomColor: '#9F2D63',
+    elevation: 7,
+  },
+  movesCloseText: { color: '#FFF', fontSize: 28, lineHeight: 30, fontWeight: '900' },
   resultCard: { width: '80%', backgroundColor: '#FFF', borderRadius: 20, padding: 24, alignItems: 'center' },
   outOfMovesCard: {
     width: '89%',
     maxWidth: 390,
-    padding: 14,
-    borderRadius: 26,
-    backgroundColor: '#FFF1F8',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    shadowColor: '#8D1451',
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 14,
+    borderRadius: 24,
+    backgroundColor: '#FFF9F3',
+    borderWidth: 4,
+    borderColor: '#58D7DE',
+    shadowColor: '#132E62',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.38,
+    shadowOpacity: 0.42,
     shadowRadius: 12,
-    elevation: 16,
+    elevation: 18,
   },
   resultTitle: { fontSize: 24, fontWeight: '900', color: '#E91E63', marginBottom: 8 },
   resultMessage: { fontSize: 14, color: '#666', textAlign: 'center', marginBottom: 20 },
@@ -9045,7 +9000,133 @@ const styles = StyleSheet.create({
     elevation: 5,
   },
   outOfMovesTitle: { color: '#FFFFFF', fontSize: 19, letterSpacing: 0.5, marginBottom: 0 },
-  outOfMovesMessage: { color: '#793052', fontSize: 12, marginBottom: 9 },
+  outOfMovesMessage: { color: '#607078', fontSize: 11, fontWeight: '800', marginBottom: 5 },
+  movesMainTray: {
+    width: '100%',
+    minHeight: 118,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 24,
+    borderRadius: 18,
+    backgroundColor: '#EFFFFC',
+    borderWidth: 2,
+    borderColor: '#BCEFEB',
+  },
+  movesMainIcon: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFF',
+    borderWidth: 3,
+    borderColor: '#55D4D0',
+    shadowColor: '#258F96',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.28,
+    shadowRadius: 5,
+    elevation: 6,
+  },
+  movesMainIconText: { color: '#168D91', fontSize: 26, fontWeight: '900' },
+  movesMainIconLabel: { color: '#5A7375', fontSize: 8, fontWeight: '900', marginTop: -2 },
+  movesMainTrayButton: {
+    position: 'absolute',
+    width: '82%',
+    height: 48,
+    bottom: -24,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  movesGreenButtonGradient: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 999,
+    borderWidth: 2,
+    borderColor: '#A9F8C4',
+    borderBottomWidth: 5,
+    borderBottomColor: '#08753A',
+  },
+  movesGreenButtonText: {
+    color: '#FFF',
+    fontSize: 16,
+    fontWeight: '900',
+    textShadowColor: '#075229',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
+  },
+  movesAdCard: {
+    width: '100%',
+    minHeight: 112,
+    borderRadius: 20,
+    borderWidth: 3,
+    borderColor: '#BFA0EC',
+    backgroundColor: '#F7F1FF',
+    marginTop: 2,
+    marginBottom: 18,
+  },
+  movesAdTray: {
+    height: 76,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  movesPlusBadge: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFF',
+    borderWidth: 3,
+    borderColor: '#9C6CE3',
+  },
+  movesPlusText: { color: '#7242C2', fontSize: 21, fontWeight: '900' },
+  movesAdBooster: {
+    width: 48,
+    height: 54,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFF',
+    borderWidth: 2,
+    borderColor: '#D7C3F5',
+  },
+  movesAdBoosterCount: { color: '#7242C2', fontSize: 8, fontWeight: '900' },
+  movesAdMovesText: { color: '#725A86', fontSize: 10, fontWeight: '900' },
+  movesAdButton: {
+    position: 'absolute',
+    width: '78%',
+    height: 46,
+    bottom: -23,
+    alignSelf: 'center',
+    borderRadius: 999,
+  },
+  movesPurpleButtonGradient: {
+    flex: 1,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#D9C4FF',
+    borderBottomWidth: 5,
+    borderBottomColor: '#4E2BA2',
+  },
+  movesPurpleButtonText: { color: '#FFF', fontSize: 15, fontWeight: '900' },
+  movesOfferPill: {
+    minHeight: 38,
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F85A9B',
+    borderWidth: 2,
+    borderColor: '#FFCAE1',
+    borderBottomWidth: 4,
+    borderBottomColor: '#A92D6B',
+  },
+  movesOfferPillText: { color: '#FFF', fontSize: 11, fontWeight: '900' },
   resultBoosterRow: {
     width: '100%',
     flexDirection: 'row',
