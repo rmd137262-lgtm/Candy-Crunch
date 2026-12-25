@@ -17,7 +17,8 @@
       "permissions": [
         "INTERNET",
         "ACCESS_NETWORK_STATE",
-        "VIBRATE"
+        "VIBRATE",
+        "com.android.vending.BILLING"
       ],
       "blockedPermissions": [
         "android.permission.CAMERA",

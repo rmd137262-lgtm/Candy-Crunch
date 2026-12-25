@@ -47,6 +47,12 @@ import {
   seededRandom,
   type BoardProfile,
 } from '../lib/levelBalancer';
+import { ShopModal, BoosterPurchaseModal } from '../src/components/ShopModal';
+import {
+  type BoosterRewardKey,
+  type IapProduct,
+} from '../src/config/iapProducts';
+import { usePurchase } from '../src/hooks/usePurchase';
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const ZERO_ANIMATION = new Animated.Value(0);
 
@@ -58,6 +64,7 @@ const EXTRA_MOVES_COIN_COST = 100;
 const HIGHEST_UNLOCKED_LEVEL_KEY = 'candy-crunch-highest-unlocked-level';
 const PLAYER_INVENTORY_STORAGE_KEY = 'candy-crunch-player-inventory';
 const PLAYER_LIVES_STORAGE_KEY = 'candy-crunch-player-lives';
+const FORCED_INTERSTITIALS_STORAGE_KEY = 'candy-crunch-forced-interstitials';
 const MAX_LIVES = 5;
 const LIFE_RECHARGE_MS = 30 * 60 * 1000;
 const CANDY_SHATTER_DURATION_MS = 520;
@@ -1188,22 +1195,26 @@ type ExplosionParticle = {
   color: string;
 };
 
-type BoosterType = 'hand' | 'bomb' | 'hammer' | 'colorBomb';
+type BoosterType = BoosterRewardKey;
 type BoosterCounts = Record<BoosterType, number>;
 type PlayerInventory = {
   coins: number;
   boosters: BoosterCounts;
   adsWatchedCount: number;
+  extraMoves?: number;
+  adFreeUntil?: number;
 };
 type PlayerLives = {
   count: number;
   nextLifeAt: number | null;
 };
-type RewardedAdPurpose = 'milestone' | 'life-refill' | 'extra-moves';
+type RewardedAdPurpose = 'milestone' | 'life-refill' | 'extra-moves' | 'booster';
 const DEFAULT_PLAYER_INVENTORY: PlayerInventory = {
   coins: 150,
-  boosters: { hand: 3, bomb: 2, hammer: 5, colorBomb: 0 },
+  boosters: { hand: 3, bomb: 2, hammer: 5, colorBomb: 0, stripedBrush: 0 },
   adsWatchedCount: 0,
+  extraMoves: 0,
+  adFreeUntil: 0,
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -1243,8 +1254,14 @@ const parsePlayerInventory = (serialized: string | null): PlayerInventory => {
       bomb: storedCount(storedBoosters.bomb, DEFAULT_PLAYER_INVENTORY.boosters.bomb),
       hammer: storedCount(storedBoosters.hammer, DEFAULT_PLAYER_INVENTORY.boosters.hammer),
       colorBomb: storedCount(storedBoosters.colorBomb, DEFAULT_PLAYER_INVENTORY.boosters.colorBomb),
+      stripedBrush: storedCount(
+        storedBoosters.stripedBrush,
+        DEFAULT_PLAYER_INVENTORY.boosters.stripedBrush,
+      ),
     },
     adsWatchedCount: storedCount(parsed.adsWatchedCount, 0, 11),
+    extraMoves: storedCount(parsed.extraMoves, 0),
+    adFreeUntil: storedCount(parsed.adFreeUntil, 0, Number.MAX_SAFE_INTEGER),
   };
 };
 type TargetFlight = {
@@ -1516,6 +1533,11 @@ export default function GameScreen() {
     DEFAULT_PLAYER_INVENTORY.boosters,
   );
   const [coins, setCoins] = useState(DEFAULT_PLAYER_INVENTORY.coins);
+  const [extraMoves, setExtraMoves] = useState(DEFAULT_PLAYER_INVENTORY.extraMoves ?? 0);
+  const [adFreeUntil, setAdFreeUntil] = useState(DEFAULT_PLAYER_INVENTORY.adFreeUntil ?? 0);
+  const [boosterShopTarget, setBoosterShopTarget] = useState<BoosterType | null>(null);
+  const [forcedInterstitialCount, setForcedInterstitialCount] = useState(0);
+  const [showRemoveAdsNudge, setShowRemoveAdsNudge] = useState(false);
   const [adsWatchedCount, setAdsWatchedCount] = useState(
     DEFAULT_PLAYER_INVENTORY.adsWatchedCount,
   );
@@ -1605,7 +1627,10 @@ export default function GameScreen() {
   const comboTextAnim = useRef(new Animated.Value(0)).current;
   const boosterCountsRef = useRef<BoosterCounts>(DEFAULT_PLAYER_INVENTORY.boosters);
   const coinsRef = useRef(DEFAULT_PLAYER_INVENTORY.coins);
+  const extraMovesRef = useRef(DEFAULT_PLAYER_INVENTORY.extraMoves ?? 0);
+  const adFreeUntilRef = useRef(DEFAULT_PLAYER_INVENTORY.adFreeUntil ?? 0);
   const adsWatchedCountRef = useRef(DEFAULT_PLAYER_INVENTORY.adsWatchedCount);
+  const boosterRewardTypeRef = useRef<BoosterType>('hammer');
   const livesRef = useRef<PlayerLives>({ count: MAX_LIVES, nextLifeAt: null });
   const lossLifeChargedRef = useRef(false);
   const rewardedAdPurposeRef = useRef<RewardedAdPurpose>('milestone');
@@ -1649,7 +1674,7 @@ export default function GameScreen() {
     }
     return animation;
   };
-  const persistPlayerInventory = (inventory: PlayerInventory) => {
+  const persistPlayerInventory = useCallback((inventory: PlayerInventory) => {
     const write = inventoryWriteQueueRef.current.then(() =>
       AsyncStorage.setItem(PLAYER_INVENTORY_STORAGE_KEY, JSON.stringify(inventory)),
     );
@@ -1657,16 +1682,51 @@ export default function GameScreen() {
       console.error('Failed to persist player inventory:', error);
     });
     return write;
-  };
-  const updatePlayerInventory = (inventory: PlayerInventory) => {
-    boosterCountsRef.current = inventory.boosters;
-    coinsRef.current = inventory.coins;
-    adsWatchedCountRef.current = inventory.adsWatchedCount;
-    setBoosterCounts(inventory.boosters);
-    setCoins(inventory.coins);
-    setAdsWatchedCount(inventory.adsWatchedCount);
-    return persistPlayerInventory(inventory);
-  };
+  }, []);
+  const updatePlayerInventory = useCallback((inventory: PlayerInventory) => {
+    const updatedInventory: PlayerInventory = {
+      ...inventory,
+      extraMoves: inventory.extraMoves ?? extraMovesRef.current,
+      adFreeUntil: inventory.adFreeUntil ?? adFreeUntilRef.current,
+    };
+    boosterCountsRef.current = updatedInventory.boosters;
+    coinsRef.current = updatedInventory.coins;
+    extraMovesRef.current = updatedInventory.extraMoves ?? 0;
+    adFreeUntilRef.current = updatedInventory.adFreeUntil ?? 0;
+    adsWatchedCountRef.current = updatedInventory.adsWatchedCount;
+    setBoosterCounts(updatedInventory.boosters);
+    setCoins(updatedInventory.coins);
+    setExtraMoves(updatedInventory.extraMoves ?? 0);
+    setAdFreeUntil(updatedInventory.adFreeUntil ?? 0);
+    setAdsWatchedCount(updatedInventory.adsWatchedCount);
+    return persistPlayerInventory(updatedInventory);
+  }, [persistPlayerInventory]);
+
+  const grantPurchasedProduct = useCallback(async (product: IapProduct) => {
+    const boosters = { ...boosterCountsRef.current };
+    Object.entries(product.boosters).forEach(([key, amount]) => {
+      const booster = key as BoosterType;
+      boosters[booster] += amount ?? 0;
+    });
+    const subscriptionUntil = product.subscriptionDays
+      ? Math.max(Date.now(), adFreeUntilRef.current) + product.subscriptionDays * 24 * 60 * 60 * 1000
+      : adFreeUntilRef.current;
+    await updatePlayerInventory({
+      coins: coinsRef.current + product.coins,
+      boosters,
+      adsWatchedCount: adsWatchedCountRef.current,
+      extraMoves: extraMovesRef.current + (product.extraMoves ?? 0),
+      adFreeUntil: subscriptionUntil,
+    });
+    if (product.subscriptionDays) {
+      setShowRemoveAdsNudge(false);
+      setForcedInterstitialCount(0);
+      void AsyncStorage.setItem(FORCED_INTERSTITIALS_STORAGE_KEY, '0').catch((error) => {
+        console.error('Failed to reset forced interstitial count after ad-free purchase:', error);
+      });
+    }
+  }, [updatePlayerInventory]);
+  const purchaseFlow = usePurchase(grantPurchasedProduct);
 
   const persistLives = useCallback((value: PlayerLives) => {
     livesRef.current = value;
@@ -1726,6 +1786,29 @@ export default function GameScreen() {
     if (rewardedAdPurposeRef.current === 'extra-moves') {
       continueWithExtraMoves();
       rewardProcessingRef.current = false;
+      return;
+    }
+    if (rewardedAdPurposeRef.current === 'booster') {
+      const booster = boosterRewardTypeRef.current;
+      try {
+        await updatePlayerInventory({
+          coins: coinsRef.current,
+          boosters: {
+            ...boosterCountsRef.current,
+            [booster]: boosterCountsRef.current[booster] + 1,
+          },
+          adsWatchedCount: adsWatchedCountRef.current,
+        });
+        setRewardToast(`Free ${booster} booster earned!`);
+        activeBoosterRef.current = booster;
+        setActiveBooster(booster);
+        setActiveModal(null);
+      } catch (error) {
+        console.error('Rewarded booster was earned, but inventory could not be saved:', error);
+        setRewardToast('Reward earned, but saving failed. Please keep the app open and try again.');
+      } finally {
+        rewardProcessingRef.current = false;
+      }
       return;
     }
     const nextInventory: PlayerInventory = {
@@ -1860,14 +1943,27 @@ export default function GameScreen() {
     });
   };
 
+  const recordForcedInterstitial = () => {
+    const nextCount = forcedInterstitialCount + 1;
+    setForcedInterstitialCount(nextCount);
+    void AsyncStorage.setItem(FORCED_INTERSTITIALS_STORAGE_KEY, String(nextCount)).catch((error) => {
+      console.error('Failed to persist forced interstitial count:', error);
+    });
+    if (nextCount >= 3) setShowRemoveAdsNudge(true);
+  };
+
   const showTransitionInterstitial = async () => {
+    if (!inventoryLoaded || adFreeUntilRef.current > Date.now()) return false;
     if (!unityInterstitialAdLoaded) {
-      return showLevelCompleteInterstitial();
+      const shown = await showLevelCompleteInterstitial();
+      if (shown) recordForcedInterstitial();
+      return shown;
     }
 
     setUnityInterstitialAdLoaded(false);
     try {
       await showUnityAd(UNITY_ADS_CONFIG.interstitialPlacementId);
+      recordForcedInterstitial();
       return true;
     } catch (error) {
       console.error('Failed to show Unity level-complete interstitial:', error);
@@ -1933,9 +2029,13 @@ export default function GameScreen() {
         if (cancelled) return;
         boosterCountsRef.current = inventory.boosters;
         coinsRef.current = inventory.coins;
+        extraMovesRef.current = inventory.extraMoves ?? 0;
+        adFreeUntilRef.current = inventory.adFreeUntil ?? 0;
         adsWatchedCountRef.current = inventory.adsWatchedCount;
         setBoosterCounts(inventory.boosters);
         setCoins(inventory.coins);
+        setExtraMoves(inventory.extraMoves ?? 0);
+        setAdFreeUntil(inventory.adFreeUntil ?? 0);
         setAdsWatchedCount(inventory.adsWatchedCount);
       } catch (error) {
         console.error('Failed to restore player inventory:', error);
@@ -1945,6 +2045,23 @@ export default function GameScreen() {
     };
 
     void restorePlayerInventory();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    AsyncStorage.getItem(FORCED_INTERSTITIALS_STORAGE_KEY)
+      .then((stored) => {
+        const count = stored === null ? 0 : Number(stored);
+        if (cancelled || !Number.isSafeInteger(count) || count < 0) return;
+        setForcedInterstitialCount(count);
+        if (count >= 3 && adFreeUntilRef.current <= Date.now()) {
+          setShowRemoveAdsNudge(true);
+        }
+      })
+      .catch((error) => console.error('Failed to restore forced interstitial count:', error));
     return () => {
       cancelled = true;
     };
@@ -3555,7 +3672,11 @@ export default function GameScreen() {
       soundManager.playPop();
       return;
     }
-    if (boosterCountsRef.current[booster] <= 0) return;
+    if (boosterCountsRef.current[booster] <= 0) {
+      setBoosterShopTarget(booster);
+      setActiveModal('boosterQuick');
+      return;
+    }
 
     activeBoosterRef.current = booster;
     setActiveBooster(booster);
@@ -3675,6 +3796,24 @@ export default function GameScreen() {
         isCrate ? [index] : [],
         true,
       );
+      return;
+    }
+
+    if (booster === 'stripedBrush') {
+      const row = Math.floor(index / COLS);
+      const hitCandies: number[] = [];
+      const hitCrates: number[] = [];
+      for (let col = 0; col < COLS; col++) {
+        const targetIndex = row * COLS + col;
+        if (!isPlayableIndex(targetIndex)) continue;
+        if (crateRef.current.includes(targetIndex)) hitCrates.push(targetIndex);
+        else if (currentBoard[targetIndex]) hitCandies.push(targetIndex);
+      }
+      if (hitCandies.length === 0 && hitCrates.length === 0) return;
+      soundManager.playBlast();
+      consumeBooster('stripedBrush');
+      deactivateBooster();
+      applyGravityAndFill(currentBoard, hitCandies, movesRef.current, [], hitCrates, true);
       return;
     }
 
@@ -4219,6 +4358,7 @@ export default function GameScreen() {
   const renderBoosterIcon = (booster: BoosterType, fontSize = 26) => {
     if (booster === 'hand') return <Text style={{ fontSize }}>🖐️</Text>;
     if (booster === 'bomb') return <Text style={{ fontSize }}>💣</Text>;
+    if (booster === 'stripedBrush') return <Text style={{ fontSize }}>🖌️</Text>;
     if (booster === 'colorBomb') {
       return (
         <Image
@@ -4384,23 +4524,44 @@ export default function GameScreen() {
     setScreen('game');
   };
 
-  const buyShopBooster = async (booster: Exclude<BoosterType, 'hand'>, price: number) => {
-    if (!inventoryLoaded) return;
+  const buyShopBooster = async (booster: BoosterType, price: number) => {
+    if (!inventoryLoaded) return false;
     if (coinsRef.current < price) {
       alert('Not enough coins. Earn more coins and try again.');
-      return;
+      return false;
     }
     const inventory: PlayerInventory = {
       coins: coinsRef.current - price,
-      boosters: { ...boosterCountsRef.current, [booster]: boosterCountsRef.current[booster] + 1 },
+      boosters: {
+        ...boosterCountsRef.current,
+        [booster]: boosterCountsRef.current[booster] + 1,
+      },
       adsWatchedCount: adsWatchedCountRef.current,
     };
     try {
       await updatePlayerInventory(inventory);
+      return true;
     } catch (error) {
       console.error('Failed to buy booster:', error);
       alert('Your purchase could not be saved. Please try again.');
+      return false;
     }
+  };
+
+  const buyQuickBooster = async (booster: BoosterType, price: number) => {
+    if (await buyShopBooster(booster, price)) {
+      activeBoosterRef.current = booster;
+      setActiveBooster(booster);
+      setActiveModal(null);
+    }
+  };
+
+  const watchAdForBooster = (booster: BoosterType) => {
+    if (!hasRewardedAdReady || isRewardedAdShowing) return;
+    boosterRewardTypeRef.current = booster;
+    rewardedAdPurposeRef.current = 'booster';
+    setRewardToast(null);
+    void showRewardedAd();
   };
 
   const refillLivesWithCoins = async () => {
@@ -4427,10 +4588,7 @@ export default function GameScreen() {
   const buyExtraMovesWithCoins = async () => {
     if (!inventoryLoaded || extraMovesPurchasePendingRef.current) return;
     const currentCoins = coinsRef.current;
-    if (currentCoins < EXTRA_MOVES_COIN_COST) {
-      alert('Not enough coins.');
-      return;
-    }
+    if (currentCoins < EXTRA_MOVES_COIN_COST) return;
 
     extraMovesPurchasePendingRef.current = true;
     setExtraMovesPurchasePending(true);
@@ -4440,9 +4598,7 @@ export default function GameScreen() {
       adsWatchedCount: adsWatchedCountRef.current,
     };
     try {
-      await persistPlayerInventory(nextInventory);
-      coinsRef.current = nextInventory.coins;
-      setCoins(nextInventory.coins);
+      await updatePlayerInventory(nextInventory);
       continueWithExtraMoves();
     } catch (error) {
       console.error('Failed to buy extra moves with coins:', error);
@@ -4454,8 +4610,24 @@ export default function GameScreen() {
   };
 
   const handlePurchaseExtraMoves = () => {
-    // TODO: Connect Google Play Billing here later.
-    alert('In-app purchases coming soon! Please use Coins or Watch Ad for now.');
+    setActiveModal('shop');
+    void purchaseFlow.purchase('starter_pack_19');
+  };
+
+  const continueWithPurchasedExtraMoves = async () => {
+    if (extraMovesRef.current < EXTRA_MOVES_AMOUNT) return;
+    try {
+      await updatePlayerInventory({
+        coins: coinsRef.current,
+        boosters: { ...boosterCountsRef.current },
+        adsWatchedCount: adsWatchedCountRef.current,
+        extraMoves: extraMovesRef.current - EXTRA_MOVES_AMOUNT,
+      });
+      continueWithExtraMoves();
+    } catch (error) {
+      console.error('Failed to use purchased extra moves:', error);
+      alert('Your continue could not be saved. Please try again.');
+    }
   };
 
   const watchAdForExtraMoves = () => {
@@ -4710,6 +4882,41 @@ export default function GameScreen() {
             </TouchableOpacity>
           </View>
         </View>
+
+        {showRemoveAdsNudge && adFreeUntil <= Date.now() ? (
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Get 30 days without forced ads"
+            onPress={() => {
+              setShowRemoveAdsNudge(false);
+              setForcedInterstitialCount(0);
+              void AsyncStorage.setItem(FORCED_INTERSTITIALS_STORAGE_KEY, '0').catch((error) => {
+                console.error('Failed to reset forced interstitial prompt count:', error);
+              });
+              setActiveModal('shop');
+            }}
+            style={styles.removeAdsNudge}
+          >
+            <Text style={styles.removeAdsNudgeText}>
+              ✨  NO FORCED ADS · 30 DAYS  ·  {purchaseFlow.getPriceLabel('remove_ads_monthly_199')}
+            </Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss ad-free offer"
+              onPress={(event) => {
+                event.stopPropagation();
+                setShowRemoveAdsNudge(false);
+                setForcedInterstitialCount(0);
+                void AsyncStorage.setItem(FORCED_INTERSTITIALS_STORAGE_KEY, '0').catch((error) => {
+                  console.error('Failed to dismiss forced interstitial prompt:', error);
+                });
+              }}
+              style={styles.removeAdsNudgeClose}
+            >
+              <Text style={styles.removeAdsNudgeCloseText}>×</Text>
+            </TouchableOpacity>
+          </TouchableOpacity>
+        ) : null}
 
         <ScrollView
           ref={homeMapScrollRef}
@@ -5190,48 +5397,37 @@ export default function GameScreen() {
           </TouchableOpacity>
         </View>
 
-        <Modal
+        <ShopModal
           visible={activeModal === 'shop'}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setActiveModal(null)}
-        >
-          <View style={styles.homeModalBackdrop}>
-            <Pressable onPress={() => setActiveModal(null)} style={StyleSheet.absoluteFill} />
-            <View style={styles.homeModalCard}>
-              <View pointerEvents="none" style={styles.homeModalShine} />
-              <View style={styles.homeModalHeader}>
-                <Text style={styles.homeModalTitle}>🛍️ BOOSTER SHOP</Text>
-                <TouchableOpacity style={styles.homeModalClose} onPress={() => setActiveModal(null)}>
-                  <Text style={styles.homeModalCloseText}>×</Text>
-                </TouchableOpacity>
-              </View>
-              <Text style={styles.homeModalSubtitle}>Your coins: 🪙 {coins}</Text>
-              {([
-                { id: 'bomb', label: 'Bomb Booster', price: 30, icon: '💣' },
-                { id: 'hammer', label: 'Hammer Booster', price: 25, icon: '🔨' },
-                { id: 'colorBomb', label: 'Color Bomb', price: 45, icon: '🌈' },
-              ] as const).map((item) => (
-                <View key={item.id} style={styles.shopItem}>
-                  <View style={styles.shopItemIcon}><Text style={styles.shopItemEmoji}>{item.icon}</Text></View>
-                  <View style={styles.shopItemDetails}>
-                    <Text style={styles.shopItemName}>{item.label}</Text>
-                    <Text style={styles.shopItemOwned}>Owned: {boosterCounts[item.id]}</Text>
-                  </View>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel={`Buy one ${item.label} for ${item.price} coins`}
-                    disabled={!inventoryLoaded}
-                    onPress={() => { void buyShopBooster(item.id, item.price); }}
-                    style={styles.shopBuyButton}
-                  >
-                    <Text style={styles.shopBuyText}>🪙 {item.price}</Text>
-                  </TouchableOpacity>
-                </View>
-              ))}
-            </View>
-          </View>
-        </Modal>
+          onClose={() => setActiveModal(null)}
+          coins={coins}
+          boosters={boosterCounts}
+          adFreeUntil={adFreeUntil}
+          onPurchase={(productId) => { void purchaseFlow.purchase(productId); }}
+          onBuyBooster={(booster, price) => { void buyShopBooster(booster, price); }}
+          onRestore={() => { void purchaseFlow.restore(); }}
+          activeProductId={purchaseFlow.activeProductId}
+          isRestoring={purchaseFlow.isRestoring}
+          toast={purchaseFlow.toast}
+          clearToast={purchaseFlow.clearToast}
+          getPriceLabel={purchaseFlow.getPriceLabel}
+          priceLoadError={purchaseFlow.priceLoadError}
+        />
+        <BoosterPurchaseModal
+          visible={activeModal === 'boosterQuick'}
+          booster={boosterShopTarget}
+          coins={coins}
+          boosterCount={boosterShopTarget ? boosterCounts[boosterShopTarget] : 0}
+          rewardAdAvailable={hasRewardedAdReady && !isRewardedAdShowing}
+          onClose={() => setActiveModal(null)}
+          onBuyWithCoins={(booster, price) => { void buyQuickBooster(booster, price); }}
+          onWatchAd={watchAdForBooster}
+          onBuyStarter={() => {
+            setActiveModal('shop');
+            void purchaseFlow.purchase('starter_pack_19');
+          }}
+          starterPriceLabel={purchaseFlow.getPriceLabel('starter_pack_19')}
+        />
 
         <Modal
           visible={activeModal === 'lives'}
@@ -5523,6 +5719,37 @@ export default function GameScreen() {
         translucent={Platform.OS === 'android'}
         backgroundColor={Platform.OS === 'android' ? 'transparent' : '#E96F9C'}
       />
+      <ShopModal
+        visible={activeModal === 'shop'}
+        onClose={() => setActiveModal(null)}
+        coins={coins}
+        boosters={boosterCounts}
+        adFreeUntil={adFreeUntil}
+        onPurchase={(productId) => { void purchaseFlow.purchase(productId); }}
+        onBuyBooster={(booster, price) => { void buyShopBooster(booster, price); }}
+        onRestore={() => { void purchaseFlow.restore(); }}
+        activeProductId={purchaseFlow.activeProductId}
+        isRestoring={purchaseFlow.isRestoring}
+        toast={purchaseFlow.toast}
+        clearToast={purchaseFlow.clearToast}
+        getPriceLabel={purchaseFlow.getPriceLabel}
+        priceLoadError={purchaseFlow.priceLoadError}
+      />
+      <BoosterPurchaseModal
+        visible={activeModal === 'boosterQuick'}
+        booster={boosterShopTarget}
+        coins={coins}
+        boosterCount={boosterShopTarget ? boosterCounts[boosterShopTarget] : 0}
+        rewardAdAvailable={hasRewardedAdReady && !isRewardedAdShowing}
+        onClose={() => setActiveModal(null)}
+        onBuyWithCoins={(booster, price) => { void buyQuickBooster(booster, price); }}
+        onWatchAd={watchAdForBooster}
+        onBuyStarter={() => {
+          setActiveModal('shop');
+          void purchaseFlow.purchase('starter_pack_19');
+        }}
+        starterPriceLabel={purchaseFlow.getPriceLabel('starter_pack_19')}
+      />
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         <ImageBackground
           source={require('../assets/images/gameplay_map_bg.png')}
@@ -5550,6 +5777,14 @@ export default function GameScreen() {
                   HARD LEVEL
                 </Text>
               ) : null}
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={`Open shop. ${coins} coins.`}
+                onPress={() => setActiveModal('shop')}
+                style={styles.gameCoinPill}
+              >
+                <Text style={styles.gameCoinPillText}>🪙 {coins.toLocaleString('en-IN')} +</Text>
+              </TouchableOpacity>
             </View>
             <View style={styles.starProgressTrack}>
               <View
@@ -6125,7 +6360,9 @@ export default function GameScreen() {
                       ? 'Color Bomb'
                       : activeBooster === 'bomb'
                         ? 'Bomb'
-                        : 'Hammer'
+                        : activeBooster === 'stripedBrush'
+                          ? 'Striped Brush'
+                          : 'Hammer'
                   }`}
             </Text>
           </View>
@@ -6292,6 +6529,43 @@ export default function GameScreen() {
             </View>
             <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "900", marginTop: 4, textShadowColor: "#087342", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 }}>Hammer</Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`Use Striped Brush. ${boosterCounts.stripedBrush} available.`}
+            onPress={() => selectBooster('stripedBrush')}
+            style={{ alignItems: 'center', justifyContent: 'center', opacity: boosterCounts.stripedBrush > 0 ? 1 : 0.45 }}
+          >
+            <View style={{
+              width: 58,
+              height: 62,
+              borderRadius: 16,
+              backgroundColor: '#E76B4A',
+              justifyContent: 'center',
+              alignItems: 'center',
+              borderWidth: activeBooster === 'stripedBrush' ? 4 : 2.5,
+              borderColor: activeBooster === 'stripedBrush' ? '#FFE76A' : '#FFE1B1',
+              elevation: 6,
+            }}>
+              {renderBoosterIcon('stripedBrush', 23)}
+              <View style={{
+                position: 'absolute',
+                top: -4,
+                right: -4,
+                width: 21,
+                height: 21,
+                backgroundColor: '#F82775',
+                borderRadius: 11,
+                justifyContent: 'center',
+                alignItems: 'center',
+                borderWidth: 2,
+                borderColor: '#FFF',
+              }}>
+                <Text style={{ color: '#FFF', fontSize: 10, fontWeight: '900' }}>{boosterCounts.stripedBrush}</Text>
+              </View>
+            </View>
+            <Text style={{ color: '#FFF', fontSize: 9, fontWeight: '900', marginTop: 4 }}>Striped</Text>
+          </TouchableOpacity>
         </View>
         <TouchableOpacity
           accessibilityRole="button"
@@ -6362,6 +6636,22 @@ export default function GameScreen() {
                     <Text style={styles.resultBoosterLabel}>MOVES</Text>
                   </View>
                 </View>
+                {extraMoves >= EXTRA_MOVES_AMOUNT ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Use five purchased extra moves. ${extraMoves} stored moves available.`}
+                    onPress={() => { void continueWithPurchasedExtraMoves(); }}
+                    style={styles.resultOptionButton}
+                  >
+                    <LinearGradient colors={['#FF9BC8', '#E44FAD', '#A64DE0']} style={styles.resultOptionGradient}>
+                      <View style={styles.resultOptionIcon}><Text style={styles.resultOptionIconText}>🎟️</Text></View>
+                      <View style={styles.resultOptionCopy}>
+                        <Text style={styles.resultOptionTitle}>USE PACK MOVES · +5 MOVES</Text>
+                        <Text style={styles.resultOptionSubtitle}>{extraMoves} purchased moves available</Text>
+                      </View>
+                    </LinearGradient>
+                  </Pressable>
+                ) : null}
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Watch an ad for five extra moves"
@@ -6440,20 +6730,22 @@ export default function GameScreen() {
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Buy a continue, coming soon"
+                  accessibilityLabel="Buy the 19 rupee starter pack with 150 coins"
                   onPress={handlePurchaseExtraMoves}
                   style={[styles.resultOptionButton, styles.resultPurchaseButton]}
                 >
                   <LinearGradient
-                    colors={['#FF8BC2', '#E44FAD', '#A64DE0']}
+                    colors={['#FF8B69', '#EA5375', '#C42E65']}
                     style={styles.resultOptionGradient}
                   >
                     <View style={styles.resultOptionIcon}>
-                      <Text style={styles.resultOptionIconText}>💎</Text>
+                      <Text style={styles.resultOptionIconText}>🪙</Text>
                     </View>
                     <View style={styles.resultOptionCopy}>
-                      <Text style={styles.resultOptionTitle}>BUY CONTINUE</Text>
-                      <Text style={styles.resultOptionSubtitle}>COMING SOON</Text>
+                      <Text style={styles.resultOptionTitle}>
+                        GET 150 COINS · {purchaseFlow.getPriceLabel('starter_pack_19')}
+                      </Text>
+                      <Text style={styles.resultOptionSubtitle}>Starter pack · use 100 coins for +5 moves</Text>
                     </View>
                   </LinearGradient>
                 </Pressable>
@@ -7433,6 +7725,26 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.42,
     shadowRadius: 7,
   },
+  removeAdsNudge: {
+    position: 'absolute',
+    top: Platform.OS === 'ios' ? 119 : (StatusBar.currentHeight ?? 0) + 82,
+    left: 18,
+    right: 18,
+    zIndex: 25,
+    minHeight: 38,
+    paddingHorizontal: 12,
+    paddingRight: 35,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 18,
+    borderWidth: 2,
+    borderColor: '#FFF0A4',
+    backgroundColor: '#2F9654',
+    elevation: 8,
+  },
+  removeAdsNudgeText: { color: '#FFF', fontSize: 10, fontWeight: '900', textAlign: 'center' },
+  removeAdsNudgeClose: { position: 'absolute', right: 5, top: 4, width: 27, height: 27, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.16)' },
+  removeAdsNudgeCloseText: { color: '#FFF', fontSize: 22, lineHeight: 25, fontWeight: '900' },
   homeHeaderGloss: {
     position: 'absolute',
     top: 3,
@@ -7530,6 +7842,15 @@ const styles = StyleSheet.create({
     gap: 3,
     zIndex: 1,
   },
+  gameCoinPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#FFE7A0',
+    backgroundColor: '#FFF0BD',
+  },
+  gameCoinPillText: { color: '#8D5422', fontSize: 8, fontWeight: '900' },
   homeStatusPill: {
     width: 53,
     height: 44,
