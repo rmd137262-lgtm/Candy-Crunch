@@ -13,7 +13,6 @@ import {
   StyleSheet,
   ScrollView,
   Modal,
-  SafeAreaView,
   StatusBar,
   Dimensions,
   Platform,
@@ -21,6 +20,7 @@ import {
   Share,
   BackHandler,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Audio } from 'expo-av';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -69,11 +69,11 @@ const MAX_LIVES = 5;
 const LIFE_RECHARGE_MS = 30 * 60 * 1000;
 const CANDY_SHATTER_DURATION_MS = 520;
 const MAX_EXPLOSION_PARTICLES = 28;
-const tileSize = Math.floor(
+let tileSize = Math.floor(
   Math.min(76, (SCREEN_WIDTH - 42) / 7, Math.max(34, (SCREEN_HEIGHT - 270) / 9)),
 );
-const boardWidth = tileSize * 7;
-const boardHeight = tileSize * 9;
+let boardWidth = tileSize * 7;
+let boardHeight = tileSize * 9;
 
 const MAP_W = SCREEN_WIDTH;
 const MAP_H = SCREEN_HEIGHT - 85;
@@ -1455,6 +1455,30 @@ function CandyCharacter({
 }
 
 export default function GameScreen() {
+  const insets = useSafeAreaInsets();
+  const [boardCellSize, setBoardCellSize] = useState(tileSize);
+  const renderedBoardWidth = boardCellSize * COLS;
+  const renderedBoardHeight = boardCellSize * ROWS;
+  const boardFieldSizeRef = useRef({ width: 0, height: 0 });
+  const updateBoardCellSize = (
+    width: number,
+    height: number,
+    reservedHeight: number,
+    rows = ROWS,
+    cols = COLS,
+  ) => {
+    if (width <= 14 || height <= reservedHeight + 14) return;
+    const nextTileSize = Math.max(
+      1,
+      Math.floor(Math.min(76, (width - 14) / cols, (height - reservedHeight - 14) / rows)),
+    );
+    tileSize = nextTileSize;
+    boardWidth = tileSize * cols;
+    boardHeight = tileSize * rows;
+    setBoardCellSize((currentSize) =>
+      currentSize === nextTileSize ? currentSize : nextTileSize,
+    );
+  };
   const [isLoading, setIsLoading] = useState(true);
   const progressAnim = useRef(new Animated.Value(0)).current;
 
@@ -1505,7 +1529,7 @@ export default function GameScreen() {
   }, [screen]);
   const lvlCfg = useMemo(() => generateRuntimeLevel(currentLevel).config, [currentLevel]);
   const [activeModal, setActiveModal] = useState<string | null>(null);
-  const [showQuitConfirmation, setShowQuitConfirmation] = useState(false);
+  const activeModalRef = useRef(activeModal);
   const [musicMuted, setMusicMuted] = useState(soundManager.getMuted());
   const [musicVolume, setMusicVolume] = useState(soundManager.getMusicVolume());
   const [sfxVolume, setSfxVolume] = useState(soundManager.getSfxVolume());
@@ -1562,6 +1586,13 @@ export default function GameScreen() {
   const [handFirstIndex, setHandFirstIndex] = useState<number | null>(null);
   const [gameOver, setGameOver] = useState<boolean>(false);
   const [result, setResult] = useState<'win' | 'lose' | null>(null);
+  const resultRef = useRef(result);
+  useEffect(() => {
+    activeModalRef.current = activeModal;
+  }, [activeModal]);
+  useEffect(() => {
+    resultRef.current = result;
+  }, [result]);
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (screen !== 'game') return false;
@@ -1569,18 +1600,32 @@ export default function GameScreen() {
         setActiveModal(null);
         return true;
       }
-      if (showQuitConfirmation) {
-        setShowQuitConfirmation(false);
-        return true;
-      }
       if (result !== null) return true;
 
-      setShowQuitConfirmation(true);
+      setActiveModal('settings');
       return true;
     });
 
     return () => subscription.remove();
-  }, [activeModal, result, screen, showQuitConfirmation]);
+  }, [activeModal, result, screen]);
+  useEffect(() => {
+    if (Platform.OS !== 'web' || screen !== 'game' || typeof window === 'undefined') return;
+
+    const handleBrowserBack = () => {
+      window.history.pushState(window.history.state, '');
+      if (activeModalRef.current !== null) {
+        activeModalRef.current = null;
+        setActiveModal(null);
+      } else if (resultRef.current === null) {
+        activeModalRef.current = 'settings';
+        setActiveModal('settings');
+      }
+    };
+
+    window.history.pushState(window.history.state, '');
+    window.addEventListener('popstate', handleBrowserBack);
+    return () => window.removeEventListener('popstate', handleBrowserBack);
+  }, [screen]);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [swapTargetIndex, setSwapTargetIndex] = useState<number | null>(null);
   const [colorBombFireballs, setColorBombFireballs] = useState<ColorBombFireball[]>([]);
@@ -2730,6 +2775,8 @@ export default function GameScreen() {
     levelCompleteAdStartedRef.current = false;
     COLS = lvlCfg.cols;
     ROWS = lvlCfg.rows;
+    const boardFieldSize = boardFieldSizeRef.current;
+    updateBoardCellSize(boardFieldSize.width, boardFieldSize.height, 0, ROWS, COLS);
     const profile = runtimeLevel.profile;
     const balance = getLevelBalance(
       lvlNum,
@@ -4491,7 +4538,6 @@ export default function GameScreen() {
     setActiveBooster(null);
     setHandFirstIndex(null);
     setActiveModal(null);
-    setShowQuitConfirmation(false);
     setScreen('home');
   };
 
@@ -5400,10 +5446,8 @@ export default function GameScreen() {
           visible={activeModal === 'shop'}
           onClose={() => setActiveModal(null)}
           coins={coins}
-          boosters={boosterCounts}
           adFreeUntil={adFreeUntil}
           onPurchase={(productId) => { void purchaseFlow.purchase(productId); }}
-          onBuyBooster={(booster, price) => { void buyShopBooster(booster, price); }}
           onRestore={() => { void purchaseFlow.restore(); }}
           activeProductId={purchaseFlow.activeProductId}
           isRestoring={purchaseFlow.isRestoring}
@@ -5706,11 +5750,11 @@ export default function GameScreen() {
     );
   }
     return (
-    <SafeAreaView
+    <View
       ref={gameRootRef}
       style={[
         styles.gameContainer,
-        { paddingTop: (Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0) + 10 },
+        { paddingTop: insets.top + 10 },
       ]}
     >
       <StatusBar
@@ -5722,10 +5766,8 @@ export default function GameScreen() {
         visible={activeModal === 'shop'}
         onClose={() => setActiveModal(null)}
         coins={coins}
-        boosters={boosterCounts}
         adFreeUntil={adFreeUntil}
         onPurchase={(productId) => { void purchaseFlow.purchase(productId); }}
-        onBuyBooster={(booster, price) => { void buyShopBooster(booster, price); }}
         onRestore={() => { void purchaseFlow.restore(); }}
         activeProductId={purchaseFlow.activeProductId}
         isRestoring={purchaseFlow.isRestoring}
@@ -5863,8 +5905,14 @@ export default function GameScreen() {
       </View>
 
       <Animated.View
+        onLayout={(event) => {
+          const { width, height } = event.nativeEvent.layout;
+          boardFieldSizeRef.current = { width, height };
+          updateBoardCellSize(width, height, activeBooster ? 82 : 0);
+        }}
         style={[
           styles.gameField,
+          activeBooster && styles.gameFieldWithBoosterHint,
           {
             transform: [
               {
@@ -5879,10 +5927,16 @@ export default function GameScreen() {
       >
         <View
           ref={boardContainerRef}
-          style={[styles.boardContainer, { width: boardWidth + 14, height: boardHeight + 14 }]}
+          style={[
+            styles.boardContainer,
+            { width: renderedBoardWidth + 14, height: renderedBoardHeight + 14 },
+          ]}
         >
           <View
-            style={[styles.board, { width: boardWidth, height: boardHeight }]}
+            style={[
+              styles.board,
+              { width: renderedBoardWidth, height: renderedBoardHeight },
+            ]}
             // @ts-ignore
             onPointerMove={Platform.OS === 'web' ? handlePointerMove : undefined}
             onTouchMove={Platform.OS === 'web' ? handlePointerMove : undefined}
@@ -6318,13 +6372,13 @@ export default function GameScreen() {
           </View>
         </View>
 
-        {/* Bottom Booster / Power-up Bar */}
+        {/* Active booster selection hint */}
         {activeBooster && (
           <View
             pointerEvents="none"
             style={{
               position: 'absolute',
-              bottom: 112,
+              bottom: 8,
               alignItems: 'center',
               zIndex: 20,
             }}
@@ -6366,31 +6420,25 @@ export default function GameScreen() {
             </Text>
           </View>
         )}
-        <View style={{
-          position: "absolute",
-          bottom: 0,
-          left: 68,
-          right: 0,
-          flexDirection: "row",
-          justifyContent: "space-around",
-          alignItems: "center",
-          zIndex: 15,
-          paddingVertical: 10,
-          paddingHorizontal: 10,
-          backgroundColor: "#F74391",
-          borderTopLeftRadius: 20,
-          borderTopRightRadius: 20,
-          borderBottomLeftRadius: 20,
-          borderWidth: 3,
-          borderColor: "#FFF7FA",
-          borderBottomWidth: 0,
-          overflow: "hidden",
-          elevation: 8,
-          shadowColor: "#9E2451",
-          shadowOffset: { width: 0, height: 4 },
-          shadowOpacity: 0.3,
-          shadowRadius: 5,
-        }}>
+      </Animated.View>
+
+      <View style={styles.bottomGameControls}>
+        {unityAdsInitialized && Platform.OS === 'android' ? (
+          <UnityAdsBanner
+            style={{
+              width: '100%',
+              height: 50,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          />
+        ) : null}
+        <View
+          style={[
+            styles.boosterBar,
+            { paddingBottom: Math.max(insets.bottom, 12) },
+          ]}
+        >
           {Array.from({ length: Math.ceil(SCREEN_WIDTH / 30) + 2 }, (_, index) => (
             <View
               key={`booster-stripe-${index}`}
@@ -6414,20 +6462,34 @@ export default function GameScreen() {
             left: 7,
             right: 7,
             borderRadius: 23,
-            backgroundColor: "#FFE9B8",
+            backgroundColor: "rgba(255,233,184,0.24)",
             borderWidth: 2,
             borderColor: "#FFF5D8",
           }} />
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Open settings"
+            activeOpacity={0.78}
+            onPress={() => setActiveModal('settings')}
+            style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}
+          >
+            <View style={styles.settingsGearButton}>
+              <View pointerEvents="none" style={styles.settingsGearGlint} />
+              <Text style={styles.settingsGearGlyph}>⚙️</Text>
+            </View>
+            <Text style={{ color: '#FFF', fontSize: 9, fontWeight: '900', marginTop: 3 }}>Settings</Text>
+          </TouchableOpacity>
           {/* Booster 1: Hand */}
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => selectBooster('hand')}
-            style={{ alignItems: "center", justifyContent: "center", opacity: boosterCounts.hand > 0 ? 1 : 0.45 }}
+            style={{ flex: 1, alignItems: "center", justifyContent: "center", opacity: boosterCounts.hand > 0 ? 1 : 0.45 }}
           >
             <View style={{
-              width: 62,
-              height: 62,
-              borderRadius: 17,
+              width: '100%',
+              maxWidth: 47,
+              height: 47,
+              borderRadius: 14,
               backgroundColor: "#8C45D8",
               justifyContent: "center",
               alignItems: "center",
@@ -6459,12 +6521,13 @@ export default function GameScreen() {
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => selectBooster('bomb')}
-            style={{ alignItems: "center", justifyContent: "center", opacity: boosterCounts.bomb > 0 ? 1 : 0.45 }}
+            style={{ flex: 1, alignItems: "center", justifyContent: "center", opacity: boosterCounts.bomb > 0 ? 1 : 0.45 }}
           >
             <View style={{
-              width: 66,
-              height: 66,
-              borderRadius: 17,
+              width: '100%',
+              maxWidth: 47,
+              height: 47,
+              borderRadius: 14,
               backgroundColor: "#FFC629",
               justifyContent: "center",
               alignItems: "center",
@@ -6472,7 +6535,7 @@ export default function GameScreen() {
               borderColor: activeBooster === 'bomb' ? '#FFF' : '#FFF0A6',
               elevation: 7,
             }}>
-              {renderBoosterIcon('bomb', 28)}
+              {renderBoosterIcon('bomb', 23)}
               <View style={{
                 position: "absolute",
                 top: -4,
@@ -6496,12 +6559,13 @@ export default function GameScreen() {
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => selectBooster('hammer')}
-            style={{ alignItems: "center", justifyContent: "center", opacity: boosterCounts.hammer > 0 ? 1 : 0.45 }}
+            style={{ flex: 1, alignItems: "center", justifyContent: "center", opacity: boosterCounts.hammer > 0 ? 1 : 0.45 }}
           >
             <View style={{
-              width: 62,
-              height: 62,
-              borderRadius: 17,
+              width: '100%',
+              maxWidth: 47,
+              height: 47,
+              borderRadius: 14,
               backgroundColor: "#19B86A",
               justifyContent: "center",
               alignItems: "center",
@@ -6533,12 +6597,13 @@ export default function GameScreen() {
             accessibilityRole="button"
             accessibilityLabel={`Use Striped Brush. ${boosterCounts.stripedBrush} available.`}
             onPress={() => selectBooster('stripedBrush')}
-            style={{ alignItems: 'center', justifyContent: 'center', opacity: boosterCounts.stripedBrush > 0 ? 1 : 0.45 }}
+            style={{ flex: 1, alignItems: 'center', justifyContent: 'center', opacity: boosterCounts.stripedBrush > 0 ? 1 : 0.45 }}
           >
             <View style={{
-              width: 58,
-              height: 62,
-              borderRadius: 16,
+              width: '100%',
+              maxWidth: 47,
+              height: 47,
+              borderRadius: 14,
               backgroundColor: '#E76B4A',
               justifyContent: 'center',
               alignItems: 'center',
@@ -6546,7 +6611,7 @@ export default function GameScreen() {
               borderColor: activeBooster === 'stripedBrush' ? '#FFE76A' : '#FFE1B1',
               elevation: 6,
             }}>
-              {renderBoosterIcon('stripedBrush', 23)}
+              {renderBoosterIcon('stripedBrush', 21)}
               <View style={{
                 position: 'absolute',
                 top: -4,
@@ -6563,21 +6628,48 @@ export default function GameScreen() {
                 <Text style={{ color: '#FFF', fontSize: 10, fontWeight: '900' }}>{boosterCounts.stripedBrush}</Text>
               </View>
             </View>
-            <Text style={{ color: '#FFF', fontSize: 9, fontWeight: '900', marginTop: 4 }}>Striped</Text>
+            <Text style={{ color: '#FFF', fontSize: 8, fontWeight: '900', marginTop: 3 }}>Striped</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`Use Color Bomb. ${boosterCounts.colorBomb} available.`}
+            onPress={() => selectBooster('colorBomb')}
+            style={{ flex: 1, alignItems: 'center', justifyContent: 'center', opacity: boosterCounts.colorBomb > 0 ? 1 : 0.45 }}
+          >
+            <View style={{
+              width: '100%',
+              maxWidth: 47,
+              height: 47,
+              borderRadius: 14,
+              backgroundColor: '#673AB7',
+              justifyContent: 'center',
+              alignItems: 'center',
+              borderWidth: activeBooster === 'colorBomb' ? 4 : 2.5,
+              borderColor: activeBooster === 'colorBomb' ? '#FFE76A' : '#E5D7FF',
+              elevation: 7,
+            }}>
+              {renderBoosterIcon('colorBomb', 20)}
+              <View style={{
+                position: 'absolute',
+                top: -4,
+                right: -4,
+                width: 21,
+                height: 21,
+                backgroundColor: '#F82775',
+                borderRadius: 11,
+                justifyContent: 'center',
+                alignItems: 'center',
+                borderWidth: 2,
+                borderColor: '#FFF',
+              }}>
+                <Text style={{ color: '#FFF', fontSize: 10, fontWeight: '900' }}>{boosterCounts.colorBomb}</Text>
+              </View>
+            </View>
+            <Text style={{ color: '#FFF', fontSize: 8, fontWeight: '900', marginTop: 3 }}>Color Bomb</Text>
           </TouchableOpacity>
         </View>
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel="Open settings"
-          activeOpacity={0.78}
-          onPress={() => setActiveModal('settings')}
-          style={styles.settingsGearButton}
-        >
-          <View pointerEvents="none" style={styles.settingsGearGlint} />
-          <Text style={styles.settingsGearGlyph}>⚙️</Text>
-        </TouchableOpacity>
-
-      </Animated.View>
+      </View>
 
       {result ? (
         <View style={styles.resultOverlay}>
@@ -6707,49 +6799,6 @@ export default function GameScreen() {
       ) : null}
 
       <Modal
-        visible={showQuitConfirmation}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowQuitConfirmation(false)}
-      >
-        <View style={styles.quitConfirmBackdrop}>
-          <View style={styles.quitConfirmCard}>
-            <LinearGradient
-              colors={['#FF6A9B', '#D64DCE', '#8B5CF6']}
-              style={styles.quitConfirmTitleBar}
-            >
-              <Text style={styles.quitConfirmTitle}>QUIT LEVEL?</Text>
-            </LinearGradient>
-            <Text style={styles.quitConfirmMessage}>Leave this level and return to the map?</Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setShowQuitConfirmation(false)}
-              style={styles.quitConfirmButton}
-            >
-              <LinearGradient
-                colors={['#63E56C', '#20C55A', '#0C9B50']}
-                style={styles.quitConfirmButtonGradient}
-              >
-                <Text style={styles.quitConfirmButtonText}>KEEP PLAYING</Text>
-              </LinearGradient>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={handleExitLevel}
-              style={styles.quitConfirmButton}
-            >
-              <LinearGradient
-                colors={['#FF9BC8', '#E44FAD', '#A64DE0']}
-                style={styles.quitConfirmButtonGradient}
-              >
-                <Text style={styles.quitConfirmButtonText}>QUIT TO HOME MAP</Text>
-              </LinearGradient>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal
         visible={activeModal === 'settings'}
         transparent
         animationType="fade"
@@ -6760,6 +6809,7 @@ export default function GameScreen() {
             <View style={styles.pauseCardFace}>
               <View pointerEvents="none" style={styles.pauseCardGlint} />
               <View style={styles.pauseTitleBadge}>
+                <View pointerEvents="none" style={styles.pauseTitleGlint} />
                 <View style={[styles.pauseLeaf, styles.pauseLeafLeft]} />
                 <View style={[styles.pauseLeaf, styles.pauseLeafRight]} />
                 <Text style={styles.pauseTitle}>Pause</Text>
@@ -6770,6 +6820,7 @@ export default function GameScreen() {
                 onPress={() => setActiveModal(null)}
                 style={styles.pauseCloseButton}
               >
+                <View pointerEvents="none" style={styles.pauseCloseGlint} />
                 <Text style={styles.pauseCloseGlyph}>×</Text>
               </TouchableOpacity>
 
@@ -6781,70 +6832,12 @@ export default function GameScreen() {
                   onPress={handleSfxToggle}
                   style={[styles.pauseIconButton, styles.pauseSfxButton]}
                 >
+                  <View pointerEvents="none" style={styles.pauseIconGlint} />
                   <View style={styles.pauseSpeakerIcon}>
                     <View style={styles.pauseSpeakerBody} />
                     <View style={styles.pauseSpeakerCone} />
                     <View style={styles.pauseSpeakerWave} />
                   </View>
-                </TouchableOpacity>
-
-                {/* Booster 4: Color Bomb */}
-                <TouchableOpacity
-                  activeOpacity={0.7}
-                  onPress={() => selectBooster('colorBomb')}
-                  style={{
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    opacity: boosterCounts.colorBomb > 0 ? 1 : 0.45,
-                  }}
-                >
-                  <View
-                    style={{
-                      width: 58,
-                      height: 62,
-                      borderRadius: 16,
-                      backgroundColor: '#673AB7',
-                      justifyContent: 'center',
-                      alignItems: 'center',
-                      borderWidth: activeBooster === 'colorBomb' ? 4 : 2.5,
-                      borderColor: activeBooster === 'colorBomb' ? '#FFE76A' : '#E5D7FF',
-                      elevation: 7,
-                    }}
-                  >
-                    {renderBoosterIcon('colorBomb', 22)}
-                    <View
-                      style={{
-                        position: 'absolute',
-                        top: -4,
-                        right: -4,
-                        width: 21,
-                        height: 21,
-                        backgroundColor: '#F82775',
-                        borderRadius: 11,
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                        borderWidth: 2,
-                        borderColor: '#FFF',
-                      }}
-                    >
-                      <Text style={{ color: '#FFF', fontSize: 10, fontWeight: '900' }}>
-                        {boosterCounts.colorBomb}
-                      </Text>
-                    </View>
-                  </View>
-                  <Text
-                    style={{
-                      color: '#FFF',
-                      fontSize: 10,
-                      fontWeight: '900',
-                      marginTop: 4,
-                      textShadowColor: '#582087',
-                      textShadowOffset: { width: 0, height: 1 },
-                      textShadowRadius: 2,
-                    }}
-                  >
-                    Color Bomb
-                  </Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
@@ -6858,6 +6851,7 @@ export default function GameScreen() {
                     musicMuted && styles.pauseIconButtonMuted,
                   ]}
                 >
+                  <View pointerEvents="none" style={styles.pauseIconGlint} />
                   <Text style={styles.pauseIconGlyph}>♫</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -6866,6 +6860,7 @@ export default function GameScreen() {
                   onPress={handleExitLevel}
                   style={[styles.pauseIconButton, styles.pauseExitButton]}
                 >
+                  <View pointerEvents="none" style={styles.pauseIconGlint} />
                   <Text style={styles.pauseIconGlyph}>↩</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -6879,6 +6874,7 @@ export default function GameScreen() {
                   }}
                   style={[styles.pauseIconButton, styles.pauseRestartButton]}
                 >
+                  <View pointerEvents="none" style={styles.pauseIconGlint} />
                   <Text style={styles.pauseRestartGlyph}>⟳</Text>
                 </TouchableOpacity>
               </View>
@@ -7337,20 +7333,7 @@ export default function GameScreen() {
           />
         </View>
       ) : null}
-      {unityAdsInitialized && Platform.OS === 'android' ? (
-        <UnityAdsBanner
-          style={{
-            position: 'absolute',
-            bottom: 112,
-            left: 0,
-            right: 0,
-            height: 50,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        />
-      ) : null}
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -8581,35 +8564,35 @@ const styles = StyleSheet.create({
     transform: [{ rotate: '-22deg' }],
   },
   settingsGearButton: {
-    position: 'absolute',
-    left: 7,
-    bottom: 17,
-    width: 54,
-    height: 54,
-    borderRadius: 28,
-    borderWidth: 4,
+    width: '100%',
+    maxWidth: 47,
+    height: 47,
+    borderRadius: 14,
+    borderWidth: 2.5,
     borderColor: '#FFF8E9',
+    borderTopColor: '#FFE0EE',
+    borderBottomColor: '#A92058',
     backgroundColor: '#F04B91',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#8E2251',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.55,
-    shadowRadius: 5,
-    elevation: 16,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.48,
+    shadowRadius: 3,
+    elevation: 7,
   },
   settingsGearGlint: {
     position: 'absolute',
     top: 3,
-    left: 8,
-    right: 8,
-    height: 8,
+    left: 6,
+    right: 6,
+    height: 6,
     borderRadius: 8,
     backgroundColor: 'rgba(255,255,255,0.68)',
   },
   settingsGearGlyph: {
     color: '#FFF',
-    fontSize: 28,
+    fontSize: 23,
     textShadowColor: '#A71F5D',
     textShadowOffset: { width: 0, height: 2 },
     textShadowRadius: 3,
@@ -8632,10 +8615,10 @@ const styles = StyleSheet.create({
     borderRightColor: '#F9C63F',
     backgroundColor: '#9C541F',
     padding: 5,
-    shadowColor: '#140D13',
+    shadowColor: '#6A2E12',
     shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.55,
-    shadowRadius: 15,
+    shadowOpacity: 0.62,
+    shadowRadius: 16,
     elevation: 24,
   },
   pauseCardFace: {
@@ -8646,7 +8629,7 @@ const styles = StyleSheet.create({
     borderBottomColor: '#8E481D',
     borderLeftColor: '#D88939',
     borderRightColor: '#D88939',
-    backgroundColor: '#BD6B2C',
+    backgroundColor: '#C97932',
     paddingTop: 31,
     paddingHorizontal: 14,
     paddingBottom: 13,
@@ -8671,8 +8654,11 @@ const styles = StyleSheet.create({
     height: 38,
     borderRadius: 20,
     borderWidth: 3,
-    borderColor: '#FFF0A3',
-    backgroundColor: '#F3A92E',
+    borderTopColor: '#FFF4A9',
+    borderBottomColor: '#BD6C13',
+    borderLeftColor: '#F8BE42',
+    borderRightColor: '#F8BE42',
+    backgroundColor: '#F5AF2F',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#763915',
@@ -8680,6 +8666,15 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.5,
     shadowRadius: 3,
     elevation: 10,
+  },
+  pauseTitleGlint: {
+    position: 'absolute',
+    top: 3,
+    left: 18,
+    right: 18,
+    height: 8,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,255,255,0.58)',
   },
   pauseTitle: {
     color: '#FFFFFF',
@@ -8709,7 +8704,10 @@ const styles = StyleSheet.create({
     height: 39,
     borderRadius: 21,
     borderWidth: 3,
-    borderColor: '#FFE88A',
+    borderTopColor: '#FFF3A7',
+    borderBottomColor: '#B74612',
+    borderLeftColor: '#F8C34A',
+    borderRightColor: '#F8C34A',
     backgroundColor: '#F18424',
     alignItems: 'center',
     justifyContent: 'center',
@@ -8718,6 +8716,15 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.5,
     shadowRadius: 3,
     elevation: 11,
+  },
+  pauseCloseGlint: {
+    position: 'absolute',
+    top: 3,
+    left: 7,
+    right: 7,
+    height: 8,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,255,255,0.58)',
   },
   pauseCloseGlyph: {
     color: '#FFFFFF',
@@ -8743,14 +8750,26 @@ const styles = StyleSheet.create({
     aspectRatio: 1,
     borderRadius: 15,
     borderWidth: 3,
-    borderColor: '#FFF2C8',
+    borderTopColor: '#FFF5D6',
+    borderLeftColor: '#FFE5A6',
+    borderRightColor: '#D99542',
+    borderBottomColor: '#844219',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#633018',
     shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.48,
-    shadowRadius: 4,
+    shadowOpacity: 0.55,
+    shadowRadius: 5,
     elevation: 9,
+  },
+  pauseIconGlint: {
+    position: 'absolute',
+    top: 4,
+    left: 7,
+    right: 7,
+    height: 8,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,255,255,0.48)',
   },
   pauseSfxButton: {
     backgroundColor: '#F05231',
@@ -8828,39 +8847,68 @@ const styles = StyleSheet.create({
     overflow: 'visible',
   },
   volumeSliderTrack: {
-    height: 5,
+    height: 9,
     width: '100%',
-    borderRadius: 3,
+    borderRadius: 6,
     backgroundColor: 'rgba(91,44,24,0.65)',
     shadowColor: '#73391C',
     shadowOpacity: 0.5,
-    shadowRadius: 2,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 3,
+    borderWidth: 1,
+    borderTopColor: 'rgba(77,35,17,0.9)',
+    borderBottomColor: 'rgba(255,223,160,0.42)',
   },
   volumeSliderFill: {
     position: 'absolute',
     left: 0,
     top: 0,
     bottom: 0,
-    borderRadius: 3,
+    borderRadius: 6,
     backgroundColor: '#FFF2C7',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.72)',
   },
   volumeSliderThumb: {
     position: 'absolute',
-    top: -7,
-    width: 19,
-    height: 19,
-    borderRadius: 10,
+    top: -8,
+    width: 23,
+    height: 23,
+    borderRadius: 12,
     borderWidth: 3,
-    borderColor: '#FFE78B',
+    borderTopColor: '#FFF8C8',
+    borderLeftColor: '#FFE78B',
+    borderRightColor: '#E2A932',
+    borderBottomColor: '#B9781E',
     backgroundColor: '#FFFFFF',
-    transform: [{ translateX: -9.5 }],
+    transform: [{ translateX: -11.5 }],
     shadowColor: '#572C19',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.55,
     shadowRadius: 3,
-    elevation: 6,
+    elevation: 7,
   },
-  gameField: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingBottom:55 },
+  gameField: { flex: 1, minHeight: 0, justifyContent: 'center', alignItems: 'center' },
+  gameFieldWithBoosterHint: { paddingBottom: 82 },
+  bottomGameControls: { width: '100%', flexShrink: 0 },
+  boosterBar: {
+    marginHorizontal: 8,
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingHorizontal: 7,
+    backgroundColor: '#F74391',
+    borderRadius: 20,
+    borderWidth: 3,
+    borderColor: '#FFF7FA',
+    overflow: 'hidden',
+    elevation: 8,
+    shadowColor: '#9E2451',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
+  },
   boardContainer: {
     backgroundColor: 'transparent',
     borderRadius: 0,
@@ -9222,60 +9270,6 @@ const styles = StyleSheet.create({
   resultFooterText: { fontSize: 10, fontWeight: '900', letterSpacing: 0.3 },
   resultPlayAgainText: { color: '#B33269' },
   resultHomeText: { color: '#805200' },
-  quitConfirmBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(22, 8, 32, 0.62)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
-  },
-  quitConfirmCard: {
-    width: '100%',
-    maxWidth: 350,
-    padding: 16,
-    borderRadius: 24,
-    alignItems: 'center',
-    backgroundColor: '#FFF2F8',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    elevation: 16,
-    shadowColor: '#32103D',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.36,
-    shadowRadius: 12,
-  },
-  quitConfirmTitleBar: {
-    width: '100%',
-    minHeight: 43,
-    borderRadius: 15,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-  },
-  quitConfirmTitle: { color: '#FFFFFF', fontSize: 19, fontWeight: '900', letterSpacing: 0.5 },
-  quitConfirmMessage: {
-    color: '#793052',
-    fontSize: 13,
-    fontWeight: '700',
-    textAlign: 'center',
-    marginVertical: 13,
-  },
-  quitConfirmButton: {
-    width: '100%',
-    borderRadius: 14,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#FFFFFF',
-    marginBottom: 8,
-    elevation: 4,
-  },
-  quitConfirmButtonGradient: {
-    minHeight: 43,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  quitConfirmButtonText: { color: '#FFFFFF', fontSize: 12, fontWeight: '900', letterSpacing: 0.4 },
   resultSecondary: { padding: 8 },
   resultSecondaryText: { fontSize: 14, fontWeight: '700', color: '#888' },
 });
