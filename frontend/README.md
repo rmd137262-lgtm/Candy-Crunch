@@ -29,6 +29,14 @@ You can start developing by editing the files inside the **app** directory. This
 
 Unity Ads is integrated through the local Expo module in `modules/unity-ads` and uses the production Game ID and ad unit IDs in `lib/unityAds.tsx`. The native SDK initializes with test mode disabled. Because this integration includes native Android code, use an Android development or production build; it is unavailable in Expo Go, iOS, and web.
 
+The app preloads Unity rewarded and interstitial placements after SDK initialization. A rewarded or interstitial placement is replenished as soon as its show callback completes or fails, and failed background loads retry after five seconds. The retry is single-flight per placement to avoid duplicate load requests.
+
+## LevelPlay mediation on Android
+
+The app also integrates Unity LevelPlay using `unity-levelplay-mediation` and its Unity Ads Android adapter. Set `EXPO_PUBLIC_LEVELPLAY_APP_KEY` to the real LevelPlay App Key in the local build environment or EAS environment variables before creating a native build. The value supplied during implementation was a placeholder, so LevelPlay is skipped until a valid value is provided; existing direct Unity Ads and AdMob placements remain available as fallbacks.
+
+LevelPlay Ad Unit IDs are configured in `lib/levelplayAds.tsx`. The ad manager tries LevelPlay first, then the existing direct Unity Ads placement, then the existing AdMob placement for rewarded and interstitial ads. It permits only one fullscreen ad at a time. For banners, LevelPlay is attempted first and the existing Unity banner is shown after a LevelPlay load failure. Unity Ads and AdMob must also be enabled/configured as networks for the app in the LevelPlay dashboard; configure the Unity network there with Game ID `800554218`. The adapter dependency alone does not configure account credentials or bidding.
+
 ## Get a fresh project
 
 When you're ready, run:

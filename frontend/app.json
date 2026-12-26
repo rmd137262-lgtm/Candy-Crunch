@@ -77,6 +77,7 @@
           "userTrackingUsageDescription": "Used to show you more relevant ads."
         }
       ],
+      "./plugins/withLevelPlayUnityAdapter",
       "expo-asset"
     ],
     "experiments": {

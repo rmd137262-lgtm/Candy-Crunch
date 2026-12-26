@@ -42,6 +42,18 @@ import {
   UnityAdsBanner,
 } from '../lib/unityAds';
 import {
+  createLevelPlayInterstitialAd,
+  createLevelPlayRewardedAd,
+  initializeLevelPlay,
+  isLevelPlayConfigured,
+  LEVELPLAY_ADS_CONFIG,
+  LevelPlayBanner,
+} from '../lib/levelplayAds';
+import type {
+  LevelPlayInterstitialAd,
+  LevelPlayRewardedAd,
+} from 'unity-levelplay-mediation';
+import {
   getBoardProfile,
   getLevelBalance,
   seededRandom,
@@ -61,6 +73,7 @@ let COLS = 7;
 const STARTING_MOVES = 20;
 const EXTRA_MOVES_AMOUNT = 5;
 const EXTRA_MOVES_COIN_COST = 100;
+const UNITY_AD_RETRY_DELAY_MS = 5000;
 const HIGHEST_UNLOCKED_LEVEL_KEY = 'candy-crunch-highest-unlocked-level';
 const PLAYER_INVENTORY_STORAGE_KEY = 'candy-crunch-player-inventory';
 const PLAYER_LIVES_STORAGE_KEY = 'candy-crunch-player-lives';
@@ -70,7 +83,7 @@ const LIFE_RECHARGE_MS = 30 * 60 * 1000;
 const CANDY_SHATTER_DURATION_MS = 520;
 const MAX_EXPLOSION_PARTICLES = 28;
 let tileSize = Math.floor(
-  Math.min(76, (SCREEN_WIDTH - 42) / 7, Math.max(34, (SCREEN_HEIGHT - 270) / 9)),
+  Math.min(76, (SCREEN_WIDTH - 42) / 7, Math.max(34, (SCREEN_HEIGHT - 300) / 9)),
 );
 let boardWidth = tileSize * 7;
 let boardHeight = tileSize * 9;
@@ -1467,10 +1480,10 @@ export default function GameScreen() {
     rows = ROWS,
     cols = COLS,
   ) => {
-    if (width <= 14 || height <= reservedHeight + 14) return;
+    if (width <= 24 || height <= reservedHeight + 24) return;
     const nextTileSize = Math.max(
       1,
-      Math.floor(Math.min(76, (width - 14) / cols, (height - reservedHeight - 14) / rows)),
+      Math.floor(Math.min(76, (width - 24) / cols, (height - reservedHeight - 24) / rows)),
     );
     tileSize = nextTileSize;
     boardWidth = tileSize * cols;
@@ -1577,9 +1590,17 @@ export default function GameScreen() {
   const [unityRewardedAdLoading, setUnityRewardedAdLoading] = useState(false);
   const [unityRewardedAdShowing, setUnityRewardedAdShowing] = useState(false);
   const [unityInterstitialAdLoaded, setUnityInterstitialAdLoaded] = useState(false);
+  const [levelPlayInitialized, setLevelPlayInitialized] = useState(false);
+  const [levelPlayRewardedAdLoaded, setLevelPlayRewardedAdLoaded] = useState(false);
+  const [levelPlayRewardedAdLoading, setLevelPlayRewardedAdLoading] = useState(false);
+  const [levelPlayRewardedAdShowing, setLevelPlayRewardedAdShowing] = useState(false);
+  const [levelPlayInterstitialAdLoaded, setLevelPlayInterstitialAdLoaded] = useState(false);
+  const [levelPlayBannerFallback, setLevelPlayBannerFallback] = useState(false);
   const [extraMovesPurchasePending, setExtraMovesPurchasePending] = useState(false);
-  const hasRewardedAdReady = rewardedAdLoaded || unityRewardedAdLoaded;
-  const isRewardedAdShowing = rewardedAdShowing || unityRewardedAdShowing;
+  const hasRewardedAdReady =
+    rewardedAdLoaded || unityRewardedAdLoaded || levelPlayRewardedAdLoaded;
+  const isRewardedAdShowing =
+    rewardedAdShowing || unityRewardedAdShowing || levelPlayRewardedAdShowing;
   const [rewardedAdError, setRewardedAdError] = useState<string | null>(null);
   const [rewardToast, setRewardToast] = useState<string | null>(null);
   const [activeBooster, setActiveBooster] = useState<BoosterType | null>(null);
@@ -1683,7 +1704,26 @@ export default function GameScreen() {
   const rewardedAdRef = useRef<RewardedAdHandle | null>(null);
   const interstitialAdRef = useRef<InterstitialAdHandle | null>(null);
   const interstitialAdLoadedRef = useRef(false);
+  const levelPlayRewardedAdRef = useRef<LevelPlayRewardedAd | null>(null);
+  const levelPlayInterstitialAdRef = useRef<LevelPlayInterstitialAd | null>(null);
+  const levelPlayMountedRef = useRef(false);
+  const levelPlayRewardedLoadInFlightRef = useRef(false);
+  const levelPlayInterstitialLoadInFlightRef = useRef(false);
+  const levelPlayRewardedRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const levelPlayInterstitialRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const levelPlayBannerRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const levelPlayRewardedLoadRef = useRef<() => void>(() => {});
+  const levelPlayInterstitialLoadRef = useRef<() => void>(() => {});
+  const pendingLevelPlayRewardedResolveRef = useRef<((shown: boolean) => void) | null>(null);
+  const pendingLevelPlayInterstitialResolveRef = useRef<((shown: boolean) => void) | null>(null);
+  const levelPlayRewardEarnedRef = useRef(false);
+  const activeFullScreenAdRef = useRef<'rewarded' | 'interstitial' | null>(null);
   const pendingInterstitialResolveRef = useRef<((closed: boolean) => void) | null>(null);
+  const unityAdsMountedRef = useRef(false);
+  const unityRewardedLoadInFlightRef = useRef(false);
+  const unityInterstitialLoadInFlightRef = useRef(false);
+  const unityRewardedRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unityInterstitialRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const levelCompleteAdStartedRef = useRef(false);
   const rewardProcessingRef = useRef(false);
   const rewardEarnedInCurrentAdRef = useRef(false);
@@ -1745,6 +1785,138 @@ export default function GameScreen() {
     setAdsWatchedCount(updatedInventory.adsWatchedCount);
     return persistPlayerInventory(updatedInventory);
   }, [persistPlayerInventory]);
+
+  const loadUnityRewardedAd = useCallback(() => {
+    if (!unityAdsMountedRef.current || unityRewardedLoadInFlightRef.current) return;
+    unityRewardedLoadInFlightRef.current = true;
+    setUnityRewardedAdLoading(true);
+    void loadUnityAd(UNITY_ADS_CONFIG.rewardedPlacementId)
+      .then(() => {
+        if (unityRewardedRetryTimerRef.current) {
+          clearTimeout(unityRewardedRetryTimerRef.current);
+          unityRewardedRetryTimerRef.current = null;
+        }
+        if (unityAdsMountedRef.current) setUnityRewardedAdLoaded(true);
+      })
+      .catch((error: unknown) => {
+        console.error('Failed to load Unity rewarded ad:', error);
+        if (!unityAdsMountedRef.current) return;
+        setUnityRewardedAdLoaded(false);
+        if (!unityRewardedRetryTimerRef.current) {
+          unityRewardedRetryTimerRef.current = setTimeout(() => {
+            unityRewardedRetryTimerRef.current = null;
+            loadUnityRewardedAd();
+          }, UNITY_AD_RETRY_DELAY_MS);
+        }
+      })
+      .finally(() => {
+        unityRewardedLoadInFlightRef.current = false;
+        if (unityAdsMountedRef.current) setUnityRewardedAdLoading(false);
+      });
+  }, []);
+
+  const loadUnityInterstitialAd = useCallback(() => {
+    if (!unityAdsMountedRef.current || unityInterstitialLoadInFlightRef.current) return;
+    unityInterstitialLoadInFlightRef.current = true;
+    void loadUnityAd(UNITY_ADS_CONFIG.interstitialPlacementId)
+      .then(() => {
+        if (unityInterstitialRetryTimerRef.current) {
+          clearTimeout(unityInterstitialRetryTimerRef.current);
+          unityInterstitialRetryTimerRef.current = null;
+        }
+        if (unityAdsMountedRef.current) setUnityInterstitialAdLoaded(true);
+      })
+      .catch((error: unknown) => {
+        console.error('Failed to load Unity interstitial:', error);
+        if (!unityAdsMountedRef.current) return;
+        setUnityInterstitialAdLoaded(false);
+        if (!unityInterstitialRetryTimerRef.current) {
+          unityInterstitialRetryTimerRef.current = setTimeout(() => {
+            unityInterstitialRetryTimerRef.current = null;
+            loadUnityInterstitialAd();
+          }, UNITY_AD_RETRY_DELAY_MS);
+        }
+      })
+      .finally(() => {
+        unityInterstitialLoadInFlightRef.current = false;
+      });
+  }, []);
+
+  const scheduleLevelPlayRewardedRetry = useCallback(() => {
+    if (!levelPlayMountedRef.current || levelPlayRewardedRetryTimerRef.current) return;
+    levelPlayRewardedRetryTimerRef.current = setTimeout(() => {
+      levelPlayRewardedRetryTimerRef.current = null;
+      levelPlayRewardedLoadRef.current();
+    }, UNITY_AD_RETRY_DELAY_MS);
+  }, []);
+
+  const loadLevelPlayRewardedAd = useCallback(() => {
+    const ad = levelPlayRewardedAdRef.current;
+    if (
+      !levelPlayMountedRef.current ||
+      !ad ||
+      levelPlayRewardedLoadInFlightRef.current
+    ) return;
+    levelPlayRewardedLoadInFlightRef.current = true;
+    setLevelPlayRewardedAdLoading(true);
+    void Promise.resolve()
+      .then(() => ad.loadAd())
+      .catch((error: unknown) => {
+        console.error('Failed to load LevelPlay rewarded ad:', error);
+        levelPlayRewardedLoadInFlightRef.current = false;
+        if (!levelPlayMountedRef.current) return;
+        setLevelPlayRewardedAdLoaded(false);
+        setLevelPlayRewardedAdLoading(false);
+        scheduleLevelPlayRewardedRetry();
+      });
+  }, [scheduleLevelPlayRewardedRetry]);
+  levelPlayRewardedLoadRef.current = loadLevelPlayRewardedAd;
+
+  const scheduleLevelPlayInterstitialRetry = useCallback(() => {
+    if (!levelPlayMountedRef.current || levelPlayInterstitialRetryTimerRef.current) return;
+    levelPlayInterstitialRetryTimerRef.current = setTimeout(() => {
+      levelPlayInterstitialRetryTimerRef.current = null;
+      levelPlayInterstitialLoadRef.current();
+    }, UNITY_AD_RETRY_DELAY_MS);
+  }, []);
+
+  const loadLevelPlayInterstitialAd = useCallback(() => {
+    const ad = levelPlayInterstitialAdRef.current;
+    if (
+      !levelPlayMountedRef.current ||
+      !ad ||
+      levelPlayInterstitialLoadInFlightRef.current
+    ) return;
+    levelPlayInterstitialLoadInFlightRef.current = true;
+    void Promise.resolve()
+      .then(() => ad.loadAd())
+      .catch((error: unknown) => {
+        console.error('Failed to load LevelPlay interstitial:', error);
+        levelPlayInterstitialLoadInFlightRef.current = false;
+        if (!levelPlayMountedRef.current) return;
+        setLevelPlayInterstitialAdLoaded(false);
+        scheduleLevelPlayInterstitialRetry();
+      });
+  }, [scheduleLevelPlayInterstitialRetry]);
+  levelPlayInterstitialLoadRef.current = loadLevelPlayInterstitialAd;
+
+  const handleLevelPlayBannerLoaded = useCallback(() => {
+    if (levelPlayBannerRetryTimerRef.current) {
+      clearTimeout(levelPlayBannerRetryTimerRef.current);
+      levelPlayBannerRetryTimerRef.current = null;
+    }
+    setLevelPlayBannerFallback(false);
+  }, []);
+
+  const handleLevelPlayBannerFailed = useCallback((error: unknown) => {
+    console.error('Failed to load LevelPlay banner:', error);
+    setLevelPlayBannerFallback(true);
+    if (!levelPlayMountedRef.current || levelPlayBannerRetryTimerRef.current) return;
+    levelPlayBannerRetryTimerRef.current = setTimeout(() => {
+      levelPlayBannerRetryTimerRef.current = null;
+      setLevelPlayBannerFallback(false);
+    }, UNITY_AD_RETRY_DELAY_MS);
+  }, []);
 
   const grantPurchasedProduct = useCallback(async (product: IapProduct) => {
     const boosters = { ...boosterCountsRef.current };
@@ -1889,60 +2061,97 @@ export default function GameScreen() {
     handleEarnedRewardRef.current = handleEarnedReward;
   });
 
-  const showRewardedAd = async () => {
-    if (unityRewardedAdLoaded && !unityRewardedAdShowing) {
-      rewardEarnedInCurrentAdRef.current = false;
-      setRewardToast(null);
-      setUnityRewardedAdLoaded(false);
-      setUnityRewardedAdShowing(true);
-      setRewardedAdError(null);
-      try {
-        const completed = await showUnityAd(UNITY_ADS_CONFIG.rewardedPlacementId);
-        if (completed) {
-          rewardEarnedInCurrentAdRef.current = true;
-          await handleEarnedRewardRef.current();
-        } else {
-          setRewardToast(
-            rewardedAdPurposeRef.current === 'life-refill'
-              ? 'Ad not completed. Your lives were not refilled.'
-              : 'No reward this time. Complete the next ad to earn progress.',
-          );
-        }
-      } catch (error) {
-        console.error('Failed to show Unity rewarded ad:', error);
-        setRewardedAdError('Could not show the ad. Please try again.');
-      } finally {
-        rewardEarnedInCurrentAdRef.current = false;
-        setUnityRewardedAdShowing(false);
-        void loadUnityAd(UNITY_ADS_CONFIG.rewardedPlacementId)
-          .then(() => setUnityRewardedAdLoaded(true))
-          .catch((error: unknown) => {
-            console.error('Failed to reload Unity rewarded ad:', error);
-          });
+  const showLevelPlayRewardedAd = async () => {
+    const ad = levelPlayRewardedAdRef.current;
+    if (!ad || !levelPlayRewardedAdLoaded) return false;
+    try {
+      if (!(await ad.isAdReady())) {
+        setLevelPlayRewardedAdLoaded(false);
+        loadLevelPlayRewardedAd();
+        return false;
       }
-      return;
+    } catch (error) {
+      console.error('Could not check LevelPlay rewarded ad readiness:', error);
+      setLevelPlayRewardedAdLoaded(false);
+      loadLevelPlayRewardedAd();
+      return false;
     }
 
-    const ad = rewardedAdRef.current;
-    if (!ad || !rewardedAdLoaded || rewardedAdShowing) return;
-    rewardEarnedInCurrentAdRef.current = false;
+    setLevelPlayRewardedAdLoaded(false);
+    setLevelPlayRewardedAdShowing(true);
+    levelPlayRewardEarnedRef.current = false;
+    return new Promise<boolean>((resolve) => {
+      pendingLevelPlayRewardedResolveRef.current = resolve;
+      void ad.showAd().catch((error: unknown) => {
+        console.error('Failed to show LevelPlay rewarded ad:', error);
+        setLevelPlayRewardedAdShowing(false);
+        loadLevelPlayRewardedAd();
+        const finish = pendingLevelPlayRewardedResolveRef.current;
+        pendingLevelPlayRewardedResolveRef.current = null;
+        finish?.(false);
+      });
+    });
+  };
+
+  const showRewardedAd = async () => {
+    if (activeFullScreenAdRef.current || isRewardedAdShowing) return;
+    activeFullScreenAdRef.current = 'rewarded';
     setRewardToast(null);
-    setRewardedAdLoaded(false);
-    setRewardedAdShowing(true);
     setRewardedAdError(null);
     try {
-      await ad.show();
-    } catch (error) {
-      console.error('Failed to show rewarded ad:', error);
-      setRewardedAdShowing(false);
-      setRewardedAdError('Could not show the ad. Please try again.');
-      setRewardedAdLoading(true);
-      try {
-        ad.load();
-      } catch (loadError) {
-        console.error('Failed to reload rewarded ad after show error:', loadError);
-        setRewardedAdLoading(false);
+      if (levelPlayRewardedAdLoaded) {
+        const shown = await showLevelPlayRewardedAd();
+        if (shown) return;
       }
+      if (unityRewardedAdLoaded && !unityRewardedAdShowing) {
+        rewardEarnedInCurrentAdRef.current = false;
+        setUnityRewardedAdLoaded(false);
+        setUnityRewardedAdShowing(true);
+        try {
+          const completed = await showUnityAd(UNITY_ADS_CONFIG.rewardedPlacementId);
+          loadUnityRewardedAd();
+          if (completed) {
+            rewardEarnedInCurrentAdRef.current = true;
+            await handleEarnedRewardRef.current();
+          } else {
+            setRewardToast(
+              rewardedAdPurposeRef.current === 'life-refill'
+                ? 'Ad not completed. Your lives were not refilled.'
+                : 'No reward this time. Complete the next ad to earn progress.',
+            );
+          }
+        } catch (error) {
+          console.error('Failed to show Unity rewarded ad:', error);
+          loadUnityRewardedAd();
+          setRewardedAdError('Could not show the ad. Please try again.');
+        } finally {
+          rewardEarnedInCurrentAdRef.current = false;
+          setUnityRewardedAdShowing(false);
+        }
+        return;
+      }
+
+      const ad = rewardedAdRef.current;
+      if (!ad || !rewardedAdLoaded || rewardedAdShowing) return;
+      rewardEarnedInCurrentAdRef.current = false;
+      setRewardedAdLoaded(false);
+      setRewardedAdShowing(true);
+      try {
+        await ad.show();
+      } catch (error) {
+        console.error('Failed to show rewarded ad:', error);
+        setRewardedAdShowing(false);
+        setRewardedAdError('Could not show the ad. Please try again.');
+        setRewardedAdLoading(true);
+        try {
+          ad.load();
+        } catch (loadError) {
+          console.error('Failed to reload rewarded ad after show error:', loadError);
+          setRewardedAdLoading(false);
+        }
+      }
+    } finally {
+      activeFullScreenAdRef.current = null;
     }
   };
   const retryRewardedAdLoad = () => {
@@ -1996,36 +2205,80 @@ export default function GameScreen() {
     if (nextCount >= 3) setShowRemoveAdsNudge(true);
   };
 
+  const showLevelPlayInterstitialAd = async () => {
+    const ad = levelPlayInterstitialAdRef.current;
+    if (!ad || !levelPlayInterstitialAdLoaded) return false;
+    try {
+      if (!(await ad.isAdReady())) {
+        setLevelPlayInterstitialAdLoaded(false);
+        loadLevelPlayInterstitialAd();
+        return false;
+      }
+    } catch (error) {
+      console.error('Could not check LevelPlay interstitial readiness:', error);
+      setLevelPlayInterstitialAdLoaded(false);
+      loadLevelPlayInterstitialAd();
+      return false;
+    }
+
+    setLevelPlayInterstitialAdLoaded(false);
+    return new Promise<boolean>((resolve) => {
+      pendingLevelPlayInterstitialResolveRef.current = resolve;
+      void ad.showAd().catch((error: unknown) => {
+        console.error('Failed to show LevelPlay interstitial:', error);
+        loadLevelPlayInterstitialAd();
+        const finish = pendingLevelPlayInterstitialResolveRef.current;
+        pendingLevelPlayInterstitialResolveRef.current = null;
+        finish?.(false);
+      });
+    });
+  };
+
   const showTransitionInterstitial = async () => {
-    if (!inventoryLoaded || adFreeUntilRef.current > Date.now()) return false;
-    if (!unityInterstitialAdLoaded) {
+    if (
+      !inventoryLoaded ||
+      adFreeUntilRef.current > Date.now() ||
+      activeFullScreenAdRef.current ||
+      isRewardedAdShowing
+    ) return false;
+    activeFullScreenAdRef.current = 'interstitial';
+    try {
+      if (levelPlayInterstitialAdLoaded) {
+        const shown = await showLevelPlayInterstitialAd();
+        if (shown) {
+          recordForcedInterstitial();
+          return true;
+        }
+      }
+
+      if (unityInterstitialAdLoaded) {
+        setUnityInterstitialAdLoaded(false);
+        try {
+          await showUnityAd(UNITY_ADS_CONFIG.interstitialPlacementId);
+          loadUnityInterstitialAd();
+          recordForcedInterstitial();
+          return true;
+        } catch (error) {
+          console.error('Failed to show Unity level-complete interstitial:', error);
+          loadUnityInterstitialAd();
+        }
+      }
+
       const shown = await showLevelCompleteInterstitial();
       if (shown) recordForcedInterstitial();
       return shown;
-    }
-
-    setUnityInterstitialAdLoaded(false);
-    try {
-      await showUnityAd(UNITY_ADS_CONFIG.interstitialPlacementId);
-      recordForcedInterstitial();
-      return true;
-    } catch (error) {
-      console.error('Failed to show Unity level-complete interstitial:', error);
-      return showLevelCompleteInterstitial();
     } finally {
-      void loadUnityAd(UNITY_ADS_CONFIG.interstitialPlacementId)
-        .then(() => setUnityInterstitialAdLoaded(true))
-        .catch((error: unknown) => {
-          console.error('Failed to reload Unity interstitial:', error);
-        });
+      activeFullScreenAdRef.current = null;
     }
   };
 
   useEffect(() => {
     let cancelled = false;
+    unityAdsMountedRef.current = true;
     if (Platform.OS !== 'android' || !isUnityAdsAvailable()) {
       return () => {
         cancelled = true;
+        unityAdsMountedRef.current = false;
       };
     }
 
@@ -2033,26 +2286,8 @@ export default function GameScreen() {
       .then((initialized) => {
         if (!initialized || cancelled) return;
         setUnityAdsInitialized(true);
-        setUnityRewardedAdLoading(true);
-
-        void loadUnityAd(UNITY_ADS_CONFIG.rewardedPlacementId)
-          .then(() => {
-            if (!cancelled) setUnityRewardedAdLoaded(true);
-          })
-          .catch((error: unknown) => {
-            console.error('Failed to preload Unity rewarded ad:', error);
-          })
-          .finally(() => {
-            if (!cancelled) setUnityRewardedAdLoading(false);
-          });
-
-        void loadUnityAd(UNITY_ADS_CONFIG.interstitialPlacementId)
-          .then(() => {
-            if (!cancelled) setUnityInterstitialAdLoaded(true);
-          })
-          .catch((error: unknown) => {
-            console.error('Failed to preload Unity interstitial:', error);
-          });
+        loadUnityRewardedAd();
+        loadUnityInterstitialAd();
       })
       .catch((error: unknown) => {
         if (!cancelled) console.error('Failed to initialize Unity Ads:', error);
@@ -2060,8 +2295,161 @@ export default function GameScreen() {
 
     return () => {
       cancelled = true;
+      unityAdsMountedRef.current = false;
+      if (unityRewardedRetryTimerRef.current) {
+        clearTimeout(unityRewardedRetryTimerRef.current);
+        unityRewardedRetryTimerRef.current = null;
+      }
+      if (unityInterstitialRetryTimerRef.current) {
+        clearTimeout(unityInterstitialRetryTimerRef.current);
+        unityInterstitialRetryTimerRef.current = null;
+      }
     };
-  }, []);
+  }, [loadUnityInterstitialAd, loadUnityRewardedAd]);
+
+  useEffect(() => {
+    let cancelled = false;
+    levelPlayMountedRef.current = true;
+    if (Platform.OS !== 'android' || !isLevelPlayConfigured()) {
+      return () => {
+        cancelled = true;
+        levelPlayMountedRef.current = false;
+      };
+    }
+
+    void initializeLevelPlay()
+      .then((initialized) => {
+        if (!initialized || cancelled) return;
+        setLevelPlayInitialized(true);
+
+        const rewardedAd = createLevelPlayRewardedAd(
+          LEVELPLAY_ADS_CONFIG.rewardedAdUnitId,
+        );
+        const interstitialAd = createLevelPlayInterstitialAd(
+          LEVELPLAY_ADS_CONFIG.interstitialAdUnitId,
+        );
+        if (!rewardedAd || !interstitialAd) {
+          throw new Error('LevelPlay ad units are unavailable on this platform.');
+        }
+        levelPlayRewardedAdRef.current = rewardedAd;
+        levelPlayInterstitialAdRef.current = interstitialAd;
+
+        rewardedAd.setListener({
+          onAdLoaded: () => {
+            levelPlayRewardedLoadInFlightRef.current = false;
+            if (levelPlayRewardedRetryTimerRef.current) {
+              clearTimeout(levelPlayRewardedRetryTimerRef.current);
+              levelPlayRewardedRetryTimerRef.current = null;
+            }
+            setLevelPlayRewardedAdLoaded(true);
+            setLevelPlayRewardedAdLoading(false);
+          },
+          onAdLoadFailed: (error) => {
+            console.error('LevelPlay rewarded load failed:', error);
+            levelPlayRewardedLoadInFlightRef.current = false;
+            setLevelPlayRewardedAdLoaded(false);
+            setLevelPlayRewardedAdLoading(false);
+            scheduleLevelPlayRewardedRetry();
+          },
+          onAdDisplayed: () => setLevelPlayRewardedAdShowing(true),
+          onAdDisplayFailed: (error) => {
+            console.error('LevelPlay rewarded display failed:', error);
+            setLevelPlayRewardedAdShowing(false);
+            loadLevelPlayRewardedAd();
+            const finish = pendingLevelPlayRewardedResolveRef.current;
+            pendingLevelPlayRewardedResolveRef.current = null;
+            finish?.(false);
+          },
+          onAdClosed: () => {
+            setLevelPlayRewardedAdShowing(false);
+            loadLevelPlayRewardedAd();
+            const finish = pendingLevelPlayRewardedResolveRef.current;
+            pendingLevelPlayRewardedResolveRef.current = null;
+            finish?.(true);
+          },
+          onAdRewarded: () => {
+            if (levelPlayRewardEarnedRef.current) return;
+            levelPlayRewardEarnedRef.current = true;
+            void handleEarnedRewardRef.current();
+          },
+        });
+
+        interstitialAd.setListener({
+          onAdLoaded: () => {
+            levelPlayInterstitialLoadInFlightRef.current = false;
+            if (levelPlayInterstitialRetryTimerRef.current) {
+              clearTimeout(levelPlayInterstitialRetryTimerRef.current);
+              levelPlayInterstitialRetryTimerRef.current = null;
+            }
+            setLevelPlayInterstitialAdLoaded(true);
+          },
+          onAdLoadFailed: (error) => {
+            console.error('LevelPlay interstitial load failed:', error);
+            levelPlayInterstitialLoadInFlightRef.current = false;
+            setLevelPlayInterstitialAdLoaded(false);
+            scheduleLevelPlayInterstitialRetry();
+          },
+          onAdDisplayed: () => {},
+          onAdDisplayFailed: (error) => {
+            console.error('LevelPlay interstitial display failed:', error);
+            loadLevelPlayInterstitialAd();
+            const finish = pendingLevelPlayInterstitialResolveRef.current;
+            pendingLevelPlayInterstitialResolveRef.current = null;
+            finish?.(false);
+          },
+          onAdClosed: () => {
+            loadLevelPlayInterstitialAd();
+            const finish = pendingLevelPlayInterstitialResolveRef.current;
+            pendingLevelPlayInterstitialResolveRef.current = null;
+            finish?.(true);
+          },
+        });
+
+        loadLevelPlayRewardedAd();
+        loadLevelPlayInterstitialAd();
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) console.error('Failed to initialize LevelPlay:', error);
+      });
+
+    return () => {
+      cancelled = true;
+      levelPlayMountedRef.current = false;
+      [
+        levelPlayRewardedRetryTimerRef,
+        levelPlayInterstitialRetryTimerRef,
+        levelPlayBannerRetryTimerRef,
+      ].forEach((timerRef) => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = null;
+      });
+      const finishRewarded = pendingLevelPlayRewardedResolveRef.current;
+      pendingLevelPlayRewardedResolveRef.current = null;
+      finishRewarded?.(false);
+      const finishInterstitial = pendingLevelPlayInterstitialResolveRef.current;
+      pendingLevelPlayInterstitialResolveRef.current = null;
+      finishInterstitial?.(false);
+      const rewardedAd = levelPlayRewardedAdRef.current;
+      const interstitialAd = levelPlayInterstitialAdRef.current;
+      levelPlayRewardedAdRef.current = null;
+      levelPlayInterstitialAdRef.current = null;
+      if (rewardedAd) {
+        void rewardedAd.remove().catch((error: unknown) => {
+          console.error('Failed to remove LevelPlay rewarded ad:', error);
+        });
+      }
+      if (interstitialAd) {
+        void interstitialAd.remove().catch((error: unknown) => {
+          console.error('Failed to remove LevelPlay interstitial:', error);
+        });
+      }
+    };
+  }, [
+    loadLevelPlayInterstitialAd,
+    loadLevelPlayRewardedAd,
+    scheduleLevelPlayInterstitialRetry,
+    scheduleLevelPlayRewardedRetry,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -5506,28 +5894,22 @@ export default function GameScreen() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     accessibilityRole="button"
-                    disabled={
-                      (!rewardedAdLoaded && !unityRewardedAdLoaded) ||
-                      rewardedAdShowing ||
-                      unityRewardedAdShowing
-                    }
+                    disabled={!hasRewardedAdReady || isRewardedAdShowing}
                     onPress={watchAdForLives}
                     style={[
                       styles.rewardWatchButton,
-                      ((!rewardedAdLoaded && !unityRewardedAdLoaded) ||
-                        rewardedAdShowing ||
-                        unityRewardedAdShowing) &&
+                      (!hasRewardedAdReady || isRewardedAdShowing) &&
                         styles.rewardWatchButtonDisabled,
                     ]}
                   >
                     <View pointerEvents="none" style={styles.rewardWatchGloss} />
                     <Text style={styles.rewardWatchIcon}>▶</Text>
                     <Text style={styles.rewardWatchText}>
-                      {rewardedAdShowing || unityRewardedAdShowing
+                      {isRewardedAdShowing
                         ? 'Ad in progress...'
-                        : rewardedAdLoaded || unityRewardedAdLoaded
+                        : hasRewardedAdReady
                           ? 'Watch Ad for +1 Life'
-                          : rewardedAdLoading || unityRewardedAdLoading
+                          : rewardedAdLoading || unityRewardedAdLoading || levelPlayRewardedAdLoading
                             ? 'Loading Ad...'
                             : 'Ad unavailable'}
                     </Text>
@@ -5704,9 +6086,8 @@ export default function GameScreen() {
                 accessibilityLabel="Watch rewarded ad to earn one progress"
                 disabled={
                   !inventoryLoaded ||
-                  (!rewardedAdLoaded && !unityRewardedAdLoaded) ||
-                  rewardedAdShowing ||
-                  unityRewardedAdShowing
+                  !hasRewardedAdReady ||
+                  isRewardedAdShowing
                 }
                 activeOpacity={0.82}
                 onPress={() => {
@@ -5716,20 +6097,22 @@ export default function GameScreen() {
                 style={[
                   styles.rewardWatchButton,
                   (!inventoryLoaded ||
-                    (!rewardedAdLoaded && !unityRewardedAdLoaded) ||
-                    rewardedAdShowing ||
-                    unityRewardedAdShowing) &&
+                    !hasRewardedAdReady ||
+                    isRewardedAdShowing) &&
                     styles.rewardWatchButtonDisabled,
                 ]}
               >
                 <View pointerEvents="none" style={styles.rewardWatchGloss} />
                 <Text style={styles.rewardWatchIcon}>▶</Text>
                 <Text style={styles.rewardWatchText}>
-                  {rewardedAdShowing || unityRewardedAdShowing
+                  {isRewardedAdShowing
                     ? 'Ad in progress...'
-                    : rewardedAdLoaded || unityRewardedAdLoaded
+                    : hasRewardedAdReady
                       ? 'Watch Ad (+1)'
-                      : rewardedAdLoading || unityRewardedAdLoading || !inventoryLoaded
+                      : rewardedAdLoading ||
+                          unityRewardedAdLoading ||
+                          levelPlayRewardedAdLoading ||
+                          !inventoryLoaded
                         ? 'Loading Ad...'
                         : 'Ad unavailable'}
                 </Text>
@@ -6422,23 +6805,39 @@ export default function GameScreen() {
         )}
       </Animated.View>
 
-      <View style={styles.bottomGameControls}>
-        {unityAdsInitialized && Platform.OS === 'android' ? (
-          <UnityAdsBanner
-            style={{
-              width: '100%',
-              height: 50,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          />
+      <View
+        style={[
+          styles.bottomGameControls,
+          { paddingBottom: Math.max(insets.bottom + 18, 20) },
+        ]}
+      >
+        {Platform.OS === 'android' &&
+        (unityAdsInitialized || levelPlayInitialized) ? (
+          levelPlayInitialized && !levelPlayBannerFallback ? (
+            <LevelPlayBanner
+              onLoaded={handleLevelPlayBannerLoaded}
+              onFailed={handleLevelPlayBannerFailed}
+              style={{
+                width: '100%',
+                height: 50,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            />
+          ) : (
+            unityAdsInitialized ? (
+              <UnityAdsBanner
+                style={{
+                  width: '100%',
+                  height: 50,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              />
+            ) : null
+          )
         ) : null}
-        <View
-          style={[
-            styles.boosterBar,
-            { paddingBottom: Math.max(insets.bottom, 12) },
-          ]}
-        >
+        <View style={styles.boosterBar}>
           {Array.from({ length: Math.ceil(SCREEN_WIDTH / 30) + 2 }, (_, index) => (
             <View
               key={`booster-stripe-${index}`}
@@ -6471,7 +6870,7 @@ export default function GameScreen() {
             accessibilityLabel="Open settings"
             activeOpacity={0.78}
             onPress={() => setActiveModal('settings')}
-            style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}
+            style={styles.boosterActionButton}
           >
             <View style={styles.settingsGearButton}>
               <View pointerEvents="none" style={styles.settingsGearGlint} />
@@ -6483,12 +6882,12 @@ export default function GameScreen() {
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => selectBooster('hand')}
-            style={{ flex: 1, alignItems: "center", justifyContent: "center", opacity: boosterCounts.hand > 0 ? 1 : 0.45 }}
+            style={[styles.boosterActionButton, { opacity: boosterCounts.hand > 0 ? 1 : 0.45 }]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 47,
-              height: 47,
+              maxWidth: 52,
+              height: 52,
               borderRadius: 14,
               backgroundColor: "#8C45D8",
               justifyContent: "center",
@@ -6521,12 +6920,12 @@ export default function GameScreen() {
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => selectBooster('bomb')}
-            style={{ flex: 1, alignItems: "center", justifyContent: "center", opacity: boosterCounts.bomb > 0 ? 1 : 0.45 }}
+            style={[styles.boosterActionButton, { opacity: boosterCounts.bomb > 0 ? 1 : 0.45 }]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 47,
-              height: 47,
+              maxWidth: 52,
+              height: 52,
               borderRadius: 14,
               backgroundColor: "#FFC629",
               justifyContent: "center",
@@ -6559,12 +6958,12 @@ export default function GameScreen() {
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => selectBooster('hammer')}
-            style={{ flex: 1, alignItems: "center", justifyContent: "center", opacity: boosterCounts.hammer > 0 ? 1 : 0.45 }}
+            style={[styles.boosterActionButton, { opacity: boosterCounts.hammer > 0 ? 1 : 0.45 }]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 47,
-              height: 47,
+              maxWidth: 52,
+              height: 52,
               borderRadius: 14,
               backgroundColor: "#19B86A",
               justifyContent: "center",
@@ -6597,12 +6996,12 @@ export default function GameScreen() {
             accessibilityRole="button"
             accessibilityLabel={`Use Striped Brush. ${boosterCounts.stripedBrush} available.`}
             onPress={() => selectBooster('stripedBrush')}
-            style={{ flex: 1, alignItems: 'center', justifyContent: 'center', opacity: boosterCounts.stripedBrush > 0 ? 1 : 0.45 }}
+            style={[styles.boosterActionButton, { opacity: boosterCounts.stripedBrush > 0 ? 1 : 0.45 }]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 47,
-              height: 47,
+              maxWidth: 52,
+              height: 52,
               borderRadius: 14,
               backgroundColor: '#E76B4A',
               justifyContent: 'center',
@@ -6635,12 +7034,12 @@ export default function GameScreen() {
             accessibilityRole="button"
             accessibilityLabel={`Use Color Bomb. ${boosterCounts.colorBomb} available.`}
             onPress={() => selectBooster('colorBomb')}
-            style={{ flex: 1, alignItems: 'center', justifyContent: 'center', opacity: boosterCounts.colorBomb > 0 ? 1 : 0.45 }}
+            style={[styles.boosterActionButton, { opacity: boosterCounts.colorBomb > 0 ? 1 : 0.45 }]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 47,
-              height: 47,
+              maxWidth: 52,
+              height: 52,
               borderRadius: 14,
               backgroundColor: '#673AB7',
               justifyContent: 'center',
@@ -8565,8 +8964,8 @@ const styles = StyleSheet.create({
   },
   settingsGearButton: {
     width: '100%',
-    maxWidth: 47,
-    height: 47,
+    maxWidth: 52,
+    height: 52,
     borderRadius: 14,
     borderWidth: 2.5,
     borderColor: '#FFF8E9',
@@ -8891,13 +9290,22 @@ const styles = StyleSheet.create({
   gameField: { flex: 1, minHeight: 0, justifyContent: 'center', alignItems: 'center' },
   gameFieldWithBoosterHint: { paddingBottom: 82 },
   bottomGameControls: { width: '100%', flexShrink: 0 },
+  boosterActionButton: {
+    flex: 1,
+    minHeight: 84,
+    paddingVertical: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   boosterBar: {
-    marginHorizontal: 8,
+    marginHorizontal: 4,
     flexDirection: 'row',
     justifyContent: 'space-around',
     alignItems: 'center',
     paddingTop: 8,
-    paddingHorizontal: 7,
+    paddingBottom: 8,
+    paddingHorizontal: 4,
+    minHeight: 100,
     backgroundColor: '#F74391',
     borderRadius: 20,
     borderWidth: 3,

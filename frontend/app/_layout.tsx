@@ -8,6 +8,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useIconFonts } from "@/src/hooks/use-icon-fonts";
 import { initializeMobileAds } from "../lib/rewardedAds";
 import { initializeUnityAds } from "../lib/unityAds";
+import { initializeLevelPlay } from "../lib/levelplayAds";
 
 // Prevent release mode from killing app on unhandled startup errors
 if (typeof global !== "undefined" && (global as any).ErrorUtils) {
@@ -38,6 +39,9 @@ export default function RootLayout() {
     });
     void initializeUnityAds().catch((adError) => {
       console.error("Failed to initialize Unity Ads:", adError);
+    });
+    void initializeLevelPlay().catch((adError) => {
+      console.error("Failed to initialize LevelPlay:", adError);
     });
   }, []);
 
