@@ -78,6 +78,7 @@
         }
       ],
       "./plugins/withLevelPlayUnityAdapter",
+      "./plugins/withGradleVersion",
       "expo-asset"
     ],
     "experiments": {

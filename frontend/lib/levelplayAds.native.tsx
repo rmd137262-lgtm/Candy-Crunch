@@ -16,16 +16,12 @@ import {
 
 export { LEVELPLAY_ADS_CONFIG } from './levelplayAds';
 
-const appKey = process.env.EXPO_PUBLIC_LEVELPLAY_APP_KEY?.trim() ?? '';
-const hasUsableAppKey =
-  appKey.length > 0 &&
-  !appKey.startsWith('[') &&
-  !/paste|yahan|placeholder/i.test(appKey);
+const appKey = '2b0157375';
 
 let initialization: Promise<boolean> | null = null;
 
 export const isLevelPlayConfigured = () =>
-  Platform.OS === 'android' && hasUsableAppKey;
+  Platform.OS === 'android';
 
 export const initializeLevelPlay = (): Promise<boolean> => {
   if (!isLevelPlayConfigured()) return Promise.resolve(false);
