@@ -65,6 +65,8 @@ import {
   type IapProduct,
 } from '../src/config/iapProducts';
 import { usePurchase } from '../src/hooks/usePurchase';
+export { ErrorBoundary } from 'expo-router';
+
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const ZERO_ANIMATION = new Animated.Value(0);
 
@@ -1000,6 +1002,8 @@ const generateRuntimeLevel = (level: number) => {
 };
 
 let bgmInstance: Audio.Sound | null = null;
+let bgmStartPromise: Promise<void> | null = null;
+let bgmStopPromise: Promise<void> | null = null;
 let isMusicMutedState = false;
 let musicVolumeState = 1;
 let soundEffectsVolumeState = 1;
@@ -1042,23 +1046,63 @@ const soundManager = {
   playWin: () => playEffect(require('../assets/sounds/win.mp3')),
   playOver: () => playEffect(require('../assets/sounds/over.wav')),
   playBGM: async () => {
+    if (bgmStopPromise) await bgmStopPromise;
     if (isMusicMutedState || bgmInstance) return;
+
+    const startPromise =
+      bgmStartPromise ??
+      (async () => {
+        let sound: Audio.Sound | null = null;
+        try {
+          const created = await Audio.Sound.createAsync(
+            require('../assets/sounds/bgm_map.mp3'),
+            { isLooping: true, volume: 0.4 * musicVolumeState },
+          );
+          sound = created.sound;
+          bgmInstance = sound;
+          await sound.playAsync();
+        } catch (error) {
+          console.error('Failed to start background music:', error);
+          if (sound) {
+            if (bgmInstance === sound) bgmInstance = null;
+            await sound.unloadAsync().catch((unloadError) => {
+              console.error('Failed to unload background music after a playback error:', unloadError);
+            });
+          }
+        }
+      })();
+    bgmStartPromise = startPromise;
     try {
-      const { sound } = await Audio.Sound.createAsync(
-        require('../assets/sounds/bgm_map.mp3'),
-        { isLooping: true, volume: 0.4 * musicVolumeState }
-      );
-      bgmInstance = sound;
-      await sound.playAsync();
-    } catch (e) {
-      console.log('BGM error:', e);
+      await startPromise;
+    } finally {
+      if (bgmStartPromise === startPromise) bgmStartPromise = null;
     }
   },
   stopBGM: async () => {
-    if (bgmInstance) {
-      await bgmInstance.stopAsync();
-      await bgmInstance.unloadAsync();
-      bgmInstance = null;
+    if (bgmStopPromise) return bgmStopPromise;
+    if (bgmStartPromise) await bgmStartPromise;
+
+    const sound = bgmInstance;
+    bgmInstance = null;
+    if (!sound) return;
+
+    const stopPromise = (async () => {
+      try {
+        await sound.stopAsync();
+      } catch (error) {
+        console.error('Failed to stop background music:', error);
+      }
+      try {
+        await sound.unloadAsync();
+      } catch (error) {
+        console.error('Failed to unload background music:', error);
+      }
+    })();
+    bgmStopPromise = stopPromise;
+    try {
+      await stopPromise;
+    } finally {
+      if (bgmStopPromise === stopPromise) bgmStopPromise = null;
     }
   },
   toggleMute: async () => {
@@ -1507,7 +1551,7 @@ export default function GameScreen() {
   if (screen === 'home') {
     soundManager.playBGM();
   } else {
-    soundManager.stopBGM();
+    void soundManager.stopBGM();
   }
 }, [screen]);
   const [currentLevel, setCurrentLevel] = useState<number>(1);
@@ -2060,6 +2104,13 @@ export default function GameScreen() {
   useEffect(() => {
     handleEarnedRewardRef.current = handleEarnedReward;
   });
+  const handleEarnedRewardSafely = () => {
+    void handleEarnedRewardRef.current().catch((error: unknown) => {
+      rewardProcessingRef.current = false;
+      console.error('Failed to process an earned ad reward:', error);
+      setRewardToast('Reward was earned, but saving failed. Please keep the app open and try again.');
+    });
+  };
 
   const showLevelPlayRewardedAd = async () => {
     const ad = levelPlayRewardedAdRef.current;
@@ -2320,7 +2371,6 @@ export default function GameScreen() {
     void initializeLevelPlay()
       .then((initialized) => {
         if (!initialized || cancelled) return;
-        setLevelPlayInitialized(true);
 
         const rewardedAd = createLevelPlayRewardedAd(
           LEVELPLAY_ADS_CONFIG.rewardedAdUnitId,
@@ -2370,7 +2420,7 @@ export default function GameScreen() {
           onAdRewarded: () => {
             if (levelPlayRewardEarnedRef.current) return;
             levelPlayRewardEarnedRef.current = true;
-            void handleEarnedRewardRef.current();
+            handleEarnedRewardSafely();
           },
         });
 
@@ -2405,6 +2455,7 @@ export default function GameScreen() {
           },
         });
 
+        setLevelPlayInitialized(true);
         loadLevelPlayRewardedAd();
         loadLevelPlayInterstitialAd();
       })
@@ -2644,7 +2695,7 @@ export default function GameScreen() {
           rewardedAd.addEarnedRewardListener(() => {
             if (rewardEarnedInCurrentAdRef.current) return;
             rewardEarnedInCurrentAdRef.current = true;
-            void handleEarnedRewardRef.current();
+            handleEarnedRewardSafely();
           }),
           rewardedAd.addClosedListener(() => {
             setRewardedAdShowing(false);
@@ -3138,8 +3189,13 @@ export default function GameScreen() {
         console.error('Failed to save unlocked level progress:', error);
       });
     }
-    resetGame(nextLvl, true);
-    setScreen('game');
+    try {
+      if (!resetGame(nextLvl, true)) return;
+      setScreen('game');
+    } catch (error) {
+      console.error(`Failed to start level ${nextLvl}:`, error);
+      alert('Could not start the next level. Please try again.');
+    }
   };
 
   const resetGame = (targetLvl?: number, allowNewlyUnlockedLevel = false) => {
@@ -3150,8 +3206,7 @@ export default function GameScreen() {
       !levelProgressLoaded ||
       !inventoryLoaded ||
       (lvlNum > highestUnlockedLevel && !justUnlockedNextLevel)
-    ) return;
-    setCurrentLevel(lvlNum);
+    ) return false;
     activeBoosterRef.current = null;
     setActiveBooster(null);
     setHandFirstIndex(null);
@@ -3318,6 +3373,8 @@ export default function GameScreen() {
     setShards([]);
     setCandyShatterChunks([]);
     setBurstDots([]);
+    setCurrentLevel(lvlNum);
+    return true;
   };
   const getIndicesMatchesWithSpecials = (
     currentBoard: string[],
@@ -4008,11 +4065,16 @@ export default function GameScreen() {
     setShowSugarCrush(false);
     if (levelCompleteAdStartedRef.current) return;
     levelCompleteAdStartedRef.current = true;
-    void showTransitionInterstitial().then(() => {
-      setCharacterCheerSignal((signal) => signal + 1);
-      setResult('win');
-      soundManager.playWin();
-    });
+    void showTransitionInterstitial()
+      .catch((error) => {
+        console.error('Failed to show the level-complete interstitial:', error);
+        return false;
+      })
+      .then(() => {
+        setCharacterCheerSignal((signal) => signal + 1);
+        setResult('win');
+        soundManager.playWin();
+      });
   };
 
   const finishLevelLoss = () => {
@@ -4946,15 +5008,26 @@ export default function GameScreen() {
   };
 
   const startLevel = (levelId: number) => {
-    if (!livesLoaded || !inventoryLoaded) return;
+    if (
+      !levelProgressLoaded ||
+      !livesLoaded ||
+      !inventoryLoaded ||
+      !Number.isInteger(levelId) ||
+      levelId < 1 ||
+      levelId > highestUnlockedLevel
+    ) return;
     if (livesRef.current.count <= 0) {
       setRewardToast(null);
       setActiveModal('lives');
       return;
     }
-    resetGame(levelId);
-    setTimeout(() => soundManager.stopBGM(), 500);
-    setScreen('game');
+    try {
+      if (!resetGame(levelId)) return;
+      setScreen('game');
+    } catch (error) {
+      console.error(`Failed to start level ${levelId}:`, error);
+      alert('Could not start this level. Please try again.');
+    }
   };
 
   const buyShopBooster = async (booster: BoosterType, price: number) => {
@@ -7267,9 +7340,19 @@ export default function GameScreen() {
                   accessibilityLabel="Restart level"
                   onPress={() => {
                     setActiveModal(null);
-                    void showTransitionInterstitial().then(() => {
-                      resetGame(currentLevel);
-                    });
+                    void showTransitionInterstitial()
+                      .catch((error) => {
+                        console.error('Failed to show restart interstitial:', error);
+                        return false;
+                      })
+                      .then(() => {
+                        try {
+                          if (!resetGame(currentLevel)) return;
+                        } catch (error) {
+                          console.error(`Failed to restart level ${currentLevel}:`, error);
+                          alert('Could not restart this level. Please try again.');
+                        }
+                      });
                   }}
                   style={[styles.pauseIconButton, styles.pauseRestartButton]}
                 >

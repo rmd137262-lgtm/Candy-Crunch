@@ -26,16 +26,22 @@ export const isLevelPlayConfigured = () =>
 export const initializeLevelPlay = (): Promise<boolean> => {
   if (!isLevelPlayConfigured()) return Promise.resolve(false);
   if (!initialization) {
-    const request = LevelPlayInitRequest.builder(appKey).build();
-    initialization = new Promise<boolean>((resolve, reject) => {
-      void LevelPlay.init(request, {
-        onInitSuccess: () => resolve(true),
-        onInitFailed: (error) => reject(new Error(`LevelPlay initialization failed: ${JSON.stringify(error)}`)),
-      }).catch(reject);
-    }).catch((error: unknown) => {
-      initialization = null;
-      throw error;
-    });
+    initialization = Promise.resolve()
+      .then(
+        () =>
+          new Promise<boolean>((resolve, reject) => {
+            const request = LevelPlayInitRequest.builder(appKey).build();
+            void LevelPlay.init(request, {
+              onInitSuccess: () => resolve(true),
+              onInitFailed: (error) =>
+                reject(new Error(`LevelPlay initialization failed: ${String(error)}`)),
+            }).catch(reject);
+          }),
+      )
+      .catch((error: unknown) => {
+        initialization = null;
+        throw error;
+      });
   }
   return initialization;
 };
@@ -63,7 +69,11 @@ export function LevelPlayBanner({ style, onLoaded, onFailed }: LevelPlayBannerPr
       onLayout={() => {
         if (didStartLoadingRef.current) return;
         didStartLoadingRef.current = true;
-        bannerRef.current?.loadAd();
+        try {
+          bannerRef.current?.loadAd();
+        } catch (error) {
+          onFailed(error);
+        }
       }}
       style={style}
     />

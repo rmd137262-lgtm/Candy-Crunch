@@ -32,6 +32,7 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
   const [priceLoadError, setPriceLoadError] = useState(false);
   const onGrantRef = useRef(onGrant);
   const subscriptionOffersRef = useRef<Record<string, SubscriptionOffer[]>>({});
+  const processingPurchaseTokensRef = useRef(new Set<string>());
   onGrantRef.current = onGrant;
 
   useEffect(() => {
@@ -56,10 +57,12 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
       // Consumables restore from Play history but should not be re-granted.
       if (fromRestore && product.kind === 'consumable') return;
 
+      const receiptKey = purchase.purchaseToken;
+      if (processingPurchaseTokensRef.current.has(receiptKey)) return;
+      processingPurchaseTokensRef.current.add(receiptKey);
       try {
         const stored = await AsyncStorage.getItem(PROCESSED_PURCHASES_KEY);
         const processed: string[] = stored ? JSON.parse(stored) : [];
-        const receiptKey = purchase.purchaseToken;
 
         if (!processed.includes(receiptKey)) {
           await onGrantRef.current(product);
@@ -82,6 +85,8 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
           kind: 'error',
           message: 'Purchase verification could not be completed. Please restore purchases.',
         });
+      } finally {
+        processingPurchaseTokensRef.current.delete(receiptKey);
       }
     };
 
@@ -213,12 +218,35 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
     setToast(null);
     try {
       const purchases = await getAvailablePurchases();
+      const stored = await AsyncStorage.getItem(PROCESSED_PURCHASES_KEY);
+      const processed = new Set<string>(stored ? JSON.parse(stored) : []);
       let restored = false;
       for (const purchase of purchases) {
         const product = IAP_PRODUCTS.find((entry) => entry.id === purchase.productId);
-        if (product?.kind === 'subscription' && purchase.purchaseState === 'purchased') {
+        const receiptKey = purchase.purchaseToken;
+        if (
+          product?.kind !== 'subscription' ||
+          purchase.purchaseState !== 'purchased' ||
+          !receiptKey ||
+          (purchase.storeId && purchase.storeId !== 'play')
+        ) continue;
+
+        restored = true;
+        if (
+          processed.has(receiptKey) ||
+          processingPurchaseTokensRef.current.has(receiptKey)
+        ) continue;
+
+        processingPurchaseTokensRef.current.add(receiptKey);
+        try {
           await onGrantRef.current(product);
-          restored = true;
+          processed.add(receiptKey);
+          await AsyncStorage.setItem(
+            PROCESSED_PURCHASES_KEY,
+            JSON.stringify([...processed].slice(-500)),
+          );
+        } finally {
+          processingPurchaseTokensRef.current.delete(receiptKey);
         }
       }
       setToast({
