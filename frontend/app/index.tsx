@@ -5,6 +5,7 @@ import {
   Text,
   TextInput,
   Image,
+  ActivityIndicator,
   TouchableOpacity,
   Pressable,
   Animated,
@@ -107,9 +108,6 @@ const CANDY_ASSETS: { [key: string]: any } = {
   bomb: require('../assets/images/candy_bomb.png'),
   fish: require('../assets/images/candy_fish_booster.png'),
 };
-
- const fxConfettiImg = require('../assets/images/fx_confetti.png');
- 
 
 const candyImageSize = (item: string) => ({
   width: tileSize,
@@ -1250,7 +1248,144 @@ type ExplosionParticle = {
   progress: Animated.Value;
   size: number;
   color: string;
+  showBurst?: boolean;
 };
+
+const BURST_CONFETTI_COLORS = ['#FFD166', '#FF4FA3', '#4DD8FF', '#B8F34A', '#FFFFFF'];
+const CodeConfettiParticle = React.memo(({ particle }: { particle: ExplosionParticle }) => {
+  const progress = particle.progress;
+  const translateX = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, particle.dx],
+  });
+  const translateY = progress.interpolate({
+    inputRange: [0, 0.55, 1],
+    outputRange: [0, particle.dy * 0.52, particle.dy + particle.size * 2.2],
+  });
+  const particleOpacity = progress.interpolate({
+    inputRange: [0, 0.12, 0.74, 1],
+    outputRange: [0, 1, 0.88, 0],
+  });
+  const particleScale = progress.interpolate({
+    inputRange: [0, 0.22, 0.52, 1],
+    outputRange: [0.25, 1.22, 0.94, 0.38],
+  });
+  const ringSize = particle.size * 3.4;
+
+  return (
+    <>
+      {particle.showBurst ? (
+        <>
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: particle.x - ringSize / 2,
+              top: particle.y - ringSize / 2,
+              width: ringSize,
+              height: ringSize,
+              borderRadius: ringSize / 2,
+              borderWidth: Math.max(1.5, particle.size * 0.12),
+              borderColor: '#FFFFFF',
+              opacity: progress.interpolate({
+                inputRange: [0, 0.08, 0.6, 1],
+                outputRange: [0, 0.95, 0.48, 0],
+              }),
+              shadowColor: '#FFE46B',
+              shadowOpacity: 0.95,
+              shadowRadius: 10,
+              elevation: 8,
+              transform: [
+                {
+                  scale: progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0.28, 2.25],
+                  }),
+                },
+              ],
+            }}
+          />
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: particle.x - particle.size,
+              top: particle.y - particle.size,
+              width: particle.size * 2,
+              height: particle.size * 2,
+              borderRadius: particle.size,
+              backgroundColor: '#FFFFFF',
+              opacity: progress.interpolate({
+                inputRange: [0, 0.04, 0.16, 0.34, 1],
+                outputRange: [0, 1, 0.82, 0, 0],
+              }),
+              shadowColor: '#FFF4A3',
+              shadowOpacity: 1,
+              shadowRadius: 12,
+              transform: [
+                {
+                  scale: progress.interpolate({
+                    inputRange: [0, 0.08, 0.24, 1],
+                    outputRange: [0.2, 1.7, 0.55, 0.3],
+                  }),
+                },
+              ],
+            }}
+          />
+        </>
+      ) : null}
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          left: particle.x - particle.size / 2,
+          top: particle.y - particle.size / 2,
+          width: particle.size,
+          height: particle.size,
+          opacity: particleOpacity,
+          transform: [
+            { translateX },
+            { translateY },
+            {
+              rotate: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: ['0deg', `${particle.rotation}deg`],
+              }),
+            },
+            { scale: particleScale },
+          ],
+        }}
+      >
+        <View
+          style={{
+            width: particle.size * 0.34,
+            height: particle.size * 0.88,
+            alignSelf: 'center',
+            borderRadius: particle.size * 0.2,
+            backgroundColor: particle.color,
+            shadowColor: particle.color,
+            shadowOpacity: 0.9,
+            shadowRadius: 5,
+            elevation: 5,
+          }}
+        >
+          <View
+            style={{
+              position: 'absolute',
+              top: 1,
+              left: 1,
+              width: particle.size * 0.1,
+              height: particle.size * 0.28,
+              borderRadius: 2,
+              backgroundColor: 'rgba(255,255,255,0.86)',
+            }}
+          />
+        </View>
+      </Animated.View>
+    </>
+  );
+});
+CodeConfettiParticle.displayName = 'CodeConfettiParticle';
 
 type BoosterType = BoosterRewardKey;
 type BoosterCounts = Record<BoosterType, number>;
@@ -1258,6 +1393,7 @@ type PlayerInventory = {
   coins: number;
   boosters: BoosterCounts;
   adsWatchedCount: number;
+  rewardAdProgress?: RewardAdProgress;
   extraMoves?: number;
   adFreeUntil?: number;
 };
@@ -1265,11 +1401,61 @@ type PlayerLives = {
   count: number;
   nextLifeAt: number | null;
 };
-type RewardedAdPurpose = 'milestone' | 'life-refill' | 'extra-moves' | 'booster';
+type RewardAdItemId = 'colorBomb' | 'bomb' | 'hammer' | 'brush' | 'hand';
+type RewardAdProgress = Record<RewardAdItemId, number>;
+type RewardedAdPurpose = 'free-reward' | 'life-refill' | 'extra-moves' | 'booster';
+const REWARD_AD_ITEMS: {
+  id: RewardAdItemId;
+  title: string;
+  amount: string;
+  target: number;
+  booster: BoosterType;
+}[] = [
+  { id: 'colorBomb', title: '+1 Color Bomb', amount: 'Color Bomb Booster', target: 5, booster: 'colorBomb' },
+  { id: 'bomb', title: '+1 Bomb', amount: 'Bomb Booster', target: 4, booster: 'bomb' },
+  { id: 'hammer', title: '+1 Hammer', amount: 'Hammer Booster', target: 3, booster: 'hammer' },
+  { id: 'brush', title: '+1 Brush / Paint', amount: 'Brush / Paint Booster', target: 3, booster: 'stripedBrush' },
+  { id: 'hand', title: '+1 Hand / Swap', amount: 'Hand / Swap Booster', target: 2, booster: 'hand' },
+];
+const DEFAULT_REWARD_AD_PROGRESS: RewardAdProgress = {
+  colorBomb: 0,
+  bomb: 0,
+  hammer: 0,
+  brush: 0,
+  hand: 0,
+};
+const AnimatedRewardTouchable = Animated.createAnimatedComponent(TouchableOpacity);
+type RewardTouchableProps = React.ComponentProps<typeof TouchableOpacity>;
+const RewardTouchable = ({ onPressIn, onPressOut, style, ...props }: RewardTouchableProps) => {
+  const scale = useRef(new Animated.Value(1)).current;
+  const animateScale = (toValue: number) => {
+    Animated.spring(scale, {
+      toValue,
+      speed: 28,
+      bounciness: 4,
+      useNativeDriver: true,
+    }).start();
+  };
+  return (
+    <AnimatedRewardTouchable
+      {...props}
+      style={[style, { transform: [{ scale }] }]}
+      onPressIn={(event) => {
+        animateScale(0.94);
+        onPressIn?.(event);
+      }}
+      onPressOut={(event) => {
+        animateScale(1);
+        onPressOut?.(event);
+      }}
+    />
+  );
+};
 const DEFAULT_PLAYER_INVENTORY: PlayerInventory = {
   coins: 150,
   boosters: { hand: 3, bomb: 2, hammer: 5, colorBomb: 0, stripedBrush: 0 },
   adsWatchedCount: 0,
+  rewardAdProgress: { ...DEFAULT_REWARD_AD_PROGRESS },
   extraMoves: 0,
   adFreeUntil: 0,
 };
@@ -1299,11 +1485,15 @@ const parsePlayerInventory = (serialized: string | null): PlayerInventory => {
     return {
       ...DEFAULT_PLAYER_INVENTORY,
       boosters: { ...DEFAULT_PLAYER_INVENTORY.boosters },
+      rewardAdProgress: { ...DEFAULT_REWARD_AD_PROGRESS },
     };
   }
   const parsed: unknown = JSON.parse(serialized);
   if (!isRecord(parsed)) throw new Error('Stored player inventory must be an object.');
   const storedBoosters = isRecord(parsed.boosters) ? parsed.boosters : {};
+  const storedRewardAdProgress = isRecord(parsed.rewardAdProgress)
+    ? parsed.rewardAdProgress
+    : {};
   return {
     coins: storedCount(parsed.coins, DEFAULT_PLAYER_INVENTORY.coins),
     boosters: {
@@ -1317,12 +1507,21 @@ const parsePlayerInventory = (serialized: string | null): PlayerInventory => {
       ),
     },
     adsWatchedCount: storedCount(parsed.adsWatchedCount, 0, 11),
+    rewardAdProgress: {
+      colorBomb: storedCount(storedRewardAdProgress.colorBomb, 0, 4),
+      bomb: storedCount(storedRewardAdProgress.bomb, 0, 3),
+      hammer: storedCount(storedRewardAdProgress.hammer, 0, 2),
+      brush: storedCount(storedRewardAdProgress.brush, 0, 2),
+      hand: storedCount(storedRewardAdProgress.hand, 0, 1),
+    },
     extraMoves: storedCount(parsed.extraMoves, 0),
     adFreeUntil: storedCount(parsed.adFreeUntil, 0, Number.MAX_SAFE_INTEGER),
   };
 };
+type TargetId = 'crate' | 'collection';
 type TargetFlight = {
   id: string;
+  targetId: TargetId;
   progress: Animated.Value;
   pop: Animated.Value;
   generation: number;
@@ -1331,6 +1530,8 @@ type TargetFlight = {
   startY: number;
   targetX: number;
   targetY: number;
+  arcHeight: number;
+  rotation: number;
 };
 
 function CandyCharacter({
@@ -1602,14 +1803,23 @@ export default function GameScreen() {
   const shatterGenerationRef = useRef(0);
   const [moves, setMoves] = useState<number>(STARTING_MOVES);
   const [crateCells, setCrateCells] = useState<number[]>([]);
-  const [targetCount, setTargetCount] = useState(0);
+  const [crateTargetRemaining, setCrateTargetRemaining] = useState(0);
   const [collectionRemaining, setCollectionRemaining] = useState(0);
+  const [targetHudWidth, setTargetHudWidth] = useState(0);
   const [comboText, setComboText] = useState<string | null>(null);
   const [showSugarCrush, setShowSugarCrush] = useState(false);
   const [score, setScore] = useState(0);
   const [characterMatchSignal, setCharacterMatchSignal] = useState(0);
   const [characterCheerSignal, setCharacterCheerSignal] = useState(0);
   const [targetFlights, setTargetFlights] = useState<TargetFlight[]>([]);
+  const targetFlightTimeoutsRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const completedTargetFlightsRef = useRef(new Set<string>());
+  const targetFlightSequenceRef = useRef(0);
+  const pendingTargetFlightsRef = useRef(0);
+  const pendingStableBoardRef = useRef<{ board: string[]; remainingMoves: number } | null>(null);
+  const finishStableBoardRef = useRef<(stableBoard: string[], remainingMoves: number) => void>(
+    () => {},
+  );
   const [boosterCounts, setBoosterCounts] = useState<BoosterCounts>(
     DEFAULT_PLAYER_INVENTORY.boosters,
   );
@@ -1619,9 +1829,10 @@ export default function GameScreen() {
   const [boosterShopTarget, setBoosterShopTarget] = useState<BoosterType | null>(null);
   const [forcedInterstitialCount, setForcedInterstitialCount] = useState(0);
   const [showRemoveAdsNudge, setShowRemoveAdsNudge] = useState(false);
-  const [adsWatchedCount, setAdsWatchedCount] = useState(
-    DEFAULT_PLAYER_INVENTORY.adsWatchedCount,
-  );
+  const [rewardAdProgress, setRewardAdProgress] = useState<RewardAdProgress>({
+    ...DEFAULT_REWARD_AD_PROGRESS,
+  });
+  const [activeRewardAdItem, setActiveRewardAdItem] = useState<RewardAdItemId | null>(null);
   const [lives, setLives] = useState(MAX_LIVES);
   const [lifeCountdown, setLifeCountdown] = useState(0);
   const [livesLoaded, setLivesLoaded] = useState(false);
@@ -1731,6 +1942,14 @@ export default function GameScreen() {
   const objectiveRef = useRef<LevelObjective>('crates');
   const collectionColorRef = useRef('red');
   const collectionRemainingRef = useRef(0);
+  const targetBadgeScale = useRef<Record<TargetId, Animated.Value>>({
+    crate: new Animated.Value(1),
+    collection: new Animated.Value(1),
+  }).current;
+  const targetCountScale = useRef<Record<TargetId, Animated.Value>>({
+    crate: new Animated.Value(1),
+    collection: new Animated.Value(1),
+  }).current;
   const sugarCrushStartedRef = useRef(false);
   const cascadeCountRef = useRef(1);
   const comboTextAnim = useRef(new Animated.Value(0)).current;
@@ -1739,10 +1958,12 @@ export default function GameScreen() {
   const extraMovesRef = useRef(DEFAULT_PLAYER_INVENTORY.extraMoves ?? 0);
   const adFreeUntilRef = useRef(DEFAULT_PLAYER_INVENTORY.adFreeUntil ?? 0);
   const adsWatchedCountRef = useRef(DEFAULT_PLAYER_INVENTORY.adsWatchedCount);
+  const rewardAdProgressRef = useRef<RewardAdProgress>({ ...DEFAULT_REWARD_AD_PROGRESS });
+  const rewardAdItemRef = useRef<RewardAdItemId>('colorBomb');
   const boosterRewardTypeRef = useRef<BoosterType>('hammer');
   const livesRef = useRef<PlayerLives>({ count: MAX_LIVES, nextLifeAt: null });
   const lossLifeChargedRef = useRef(false);
-  const rewardedAdPurposeRef = useRef<RewardedAdPurpose>('milestone');
+  const rewardedAdPurposeRef = useRef<RewardedAdPurpose>('free-reward');
   const inventoryWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const extraMovesPurchasePendingRef = useRef(false);
   const rewardedAdRef = useRef<RewardedAdHandle | null>(null);
@@ -1785,13 +2006,76 @@ export default function GameScreen() {
   const spinAnim = useRef(new Animated.Value(0)).current;
   const currentLevelFloat = useRef(new Animated.Value(0)).current;
   const currentLevelPulse = useRef(new Animated.Value(0)).current;
-  const targetPulse = useRef(new Animated.Value(1)).current;
   const scorePulse = useRef(new Animated.Value(1)).current;
   const targetFlightGeneration = useRef(0);
   const specialResolutionGenerationRef = useRef(0);
+  const boardAnimationFailsafeRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const colorBombResolutionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gameRootRef = useRef<View>(null);
   const boardContainerRef = useRef<View>(null);
-  const targetBadgeRef = useRef<View>(null);
+  const targetBadgeRefs = useRef<Partial<Record<TargetId, View>>>({});
+
+  const finishBoardAnimation = () => {
+    isAnimatingRef.current = false;
+    if (boardAnimationFailsafeRef.current) {
+      clearTimeout(boardAnimationFailsafeRef.current);
+      boardAnimationFailsafeRef.current = null;
+    }
+  };
+  const beginBoardAnimation = () => {
+    isAnimatingRef.current = true;
+    if (boardAnimationFailsafeRef.current) clearTimeout(boardAnimationFailsafeRef.current);
+    boardAnimationFailsafeRef.current = setTimeout(() => {
+      console.error('Board animation timed out; clearing transient animation state.');
+      specialResolutionGenerationRef.current += 1;
+      targetFlightGeneration.current += 1;
+      if (colorBombResolutionTimeoutRef.current) {
+        clearTimeout(colorBombResolutionTimeoutRef.current);
+        colorBombResolutionTimeoutRef.current = null;
+      }
+      dragPosition.stopAnimation();
+      swapPosition.stopAnimation();
+      dragPosition.setValue({ x: 0, y: 0 });
+      swapPosition.setValue({ x: 0, y: 0 });
+      tileDropAnimsRef.current.forEach((animation) => {
+        animation.stopAnimation();
+        animation.setValue(0);
+      });
+      bombSpinLoop.current?.stop();
+      bombSpinLoop.current = null;
+      bombHaloLoop.current?.stop();
+      bombHaloLoop.current = null;
+      bombLiftAnim.stopAnimation();
+      bombHaloAnim.stopAnimation();
+      bombBlastAnim.stopAnimation();
+      supernovaAnim.stopAnimation();
+      screenShakeAnim.stopAnimation();
+      setDraggedIndex(null);
+      setSwapTargetIndex(null);
+      setMatchedIndicesState([]);
+      setShatteringIndices([]);
+      setFlyingFishEffect(null);
+      setStripedBeamEffects([]);
+      setColorBombFireballs([]);
+      setColorBombCracks([]);
+      setSpinningBombIndex(null);
+      setBombOverlayPosition(null);
+      setSupernovaCenter(null);
+      setShowSupernova(false);
+      touchStartRef.current = null;
+      isAnimatingRef.current = false;
+      boardAnimationFailsafeRef.current = null;
+    }, 12000);
+  };
+  useEffect(() => () => {
+    if (boardAnimationFailsafeRef.current) clearTimeout(boardAnimationFailsafeRef.current);
+    if (colorBombResolutionTimeoutRef.current) {
+      clearTimeout(colorBombResolutionTimeoutRef.current);
+    }
+    targetFlightGeneration.current += 1;
+    targetFlightTimeoutsRef.current.forEach((timeout) => clearTimeout(timeout));
+    targetFlightTimeoutsRef.current.clear();
+  }, []);
 
   const createCandyId = () => `candy-${++nextCandyIdRef.current}`;
   const getCandyDropAnimation = (candyId: string) => {
@@ -1814,6 +2098,7 @@ export default function GameScreen() {
   const updatePlayerInventory = useCallback((inventory: PlayerInventory) => {
     const updatedInventory: PlayerInventory = {
       ...inventory,
+      rewardAdProgress: inventory.rewardAdProgress ?? rewardAdProgressRef.current,
       extraMoves: inventory.extraMoves ?? extraMovesRef.current,
       adFreeUntil: inventory.adFreeUntil ?? adFreeUntilRef.current,
     };
@@ -1822,11 +2107,14 @@ export default function GameScreen() {
     extraMovesRef.current = updatedInventory.extraMoves ?? 0;
     adFreeUntilRef.current = updatedInventory.adFreeUntil ?? 0;
     adsWatchedCountRef.current = updatedInventory.adsWatchedCount;
+    rewardAdProgressRef.current = updatedInventory.rewardAdProgress ?? {
+      ...DEFAULT_REWARD_AD_PROGRESS,
+    };
     setBoosterCounts(updatedInventory.boosters);
     setCoins(updatedInventory.coins);
     setExtraMoves(updatedInventory.extraMoves ?? 0);
     setAdFreeUntil(updatedInventory.adFreeUntil ?? 0);
-    setAdsWatchedCount(updatedInventory.adsWatchedCount);
+    setRewardAdProgress(rewardAdProgressRef.current);
     return persistPlayerInventory(updatedInventory);
   }, [persistPlayerInventory]);
 
@@ -2071,24 +2359,27 @@ export default function GameScreen() {
       }
       return;
     }
+    const rewardItem = REWARD_AD_ITEMS.find(({ id }) => id === rewardAdItemRef.current);
+    if (!rewardItem) {
+      rewardProcessingRef.current = false;
+      throw new Error(`Unknown rewarded-ad item: ${rewardAdItemRef.current}`);
+    }
+    const nextProgress = { ...rewardAdProgressRef.current };
+    const nextCount = nextProgress[rewardItem.id] + 1;
+    const completed = nextCount >= rewardItem.target;
+    nextProgress[rewardItem.id] = completed ? 0 : nextCount;
     const nextInventory: PlayerInventory = {
       coins: coinsRef.current,
       boosters: { ...boosterCountsRef.current },
-      adsWatchedCount: adsWatchedCountRef.current + 1,
+      adsWatchedCount: adsWatchedCountRef.current,
+      rewardAdProgress: nextProgress,
     };
-    let rewardMessage = `Ad progress saved: ${nextInventory.adsWatchedCount} / 12`;
-
-    if (nextInventory.adsWatchedCount === 4) {
-      nextInventory.boosters.bomb += 1;
-      rewardMessage = 'Milestone reward: +1 Bomb Booster!';
-    } else if (nextInventory.adsWatchedCount === 8) {
-      nextInventory.boosters.hammer += 1;
-      rewardMessage = 'Milestone reward: +1 Hammer Booster!';
-    } else if (nextInventory.adsWatchedCount === 12) {
-      nextInventory.boosters.colorBomb += 1;
-      nextInventory.adsWatchedCount = 0;
-      rewardMessage = 'Milestone reward: +1 Color Bomb! Your ad cycle restarted.';
+    if (completed) {
+      nextInventory.boosters[rewardItem.booster] += 1;
     }
+    const rewardMessage = completed
+      ? `+1 ${rewardItem.amount.replace(' Booster', '')} Added!`
+      : `${rewardItem.title}: ${nextCount} / ${rewardItem.target} Ads`;
 
     try {
       await updatePlayerInventory(nextInventory);
@@ -2205,18 +2496,31 @@ export default function GameScreen() {
       activeFullScreenAdRef.current = null;
     }
   };
-  const retryRewardedAdLoad = () => {
-    const ad = rewardedAdRef.current;
-    if (!ad) return;
-    setRewardedAdError(null);
-    setRewardedAdLoading(true);
+  const watchFreeReward = async (itemId: RewardAdItemId) => {
+    if (activeFullScreenAdRef.current || !hasRewardedAdReady || !inventoryLoaded) return;
+    rewardAdItemRef.current = itemId;
+    rewardedAdPurposeRef.current = 'free-reward';
+    setActiveRewardAdItem(itemId);
     try {
-      ad.load();
-    } catch (error) {
-      console.error('Failed to retry rewarded ad load:', error);
-      setRewardedAdLoading(false);
-      setRewardedAdError('Could not load a rewarded ad. Please try again later.');
+      await showRewardedAd();
+    } finally {
+      setActiveRewardAdItem(null);
     }
+  };
+  const retryRewardedAdLoad = () => {
+    setRewardedAdError(null);
+    if (rewardedAdRef.current) {
+      setRewardedAdLoading(true);
+      try {
+        rewardedAdRef.current.load();
+      } catch (error) {
+        console.error('Failed to retry rewarded ad load:', error);
+        setRewardedAdLoading(false);
+        setRewardedAdError('Could not load a rewarded ad. Please try again later.');
+      }
+    }
+    if (unityAdsInitialized) loadUnityRewardedAd();
+    if (levelPlayRewardedAdRef.current) loadLevelPlayRewardedAd();
   };
 
   const showLevelCompleteInterstitial = () => {
@@ -2515,11 +2819,14 @@ export default function GameScreen() {
         extraMovesRef.current = inventory.extraMoves ?? 0;
         adFreeUntilRef.current = inventory.adFreeUntil ?? 0;
         adsWatchedCountRef.current = inventory.adsWatchedCount;
+        rewardAdProgressRef.current = inventory.rewardAdProgress ?? {
+          ...DEFAULT_REWARD_AD_PROGRESS,
+        };
         setBoosterCounts(inventory.boosters);
         setCoins(inventory.coins);
         setExtraMoves(inventory.extraMoves ?? 0);
         setAdFreeUntil(inventory.adFreeUntil ?? 0);
-        setAdsWatchedCount(inventory.adsWatchedCount);
+        setRewardAdProgress(rewardAdProgressRef.current);
       } catch (error) {
         console.error('Failed to restore player inventory:', error);
       } finally {
@@ -2935,12 +3242,13 @@ export default function GameScreen() {
       id: `confetti_${now}_${idx}_${dotIndex}`,
       x: (idx % COLS) * tileSize + tileSize / 2,
       y: Math.floor(idx / COLS) * tileSize + tileSize / 2,
-      dx: (Math.random() - 0.5) * tileSize * 0.8,
-      dy: (Math.random() - 0.7) * tileSize * 0.8,
-      rotation: (Math.random() - 0.5) * 90,
+      dx: (Math.random() - 0.5) * tileSize * 1.15,
+      dy: (Math.random() - 0.72) * tileSize * 0.9,
+      rotation: (Math.random() < 0.5 ? -1 : 1) * (180 + Math.random() * 360),
       progress: new Animated.Value(0),
-      color: '#FFFFFF',
-      size: tileSize * 0.72,
+      color: BURST_CONFETTI_COLORS[dotIndex % BURST_CONFETTI_COLORS.length],
+      size: tileSize * (0.18 + Math.random() * 0.12),
+      showBurst: dotIndex === 0,
     }));
 
     setShards(newShards);
@@ -2957,8 +3265,8 @@ export default function GameScreen() {
       ...newDots.map((particle) =>
         Animated.timing(particle.progress, {
           toValue: 1,
-          duration: 330,
-          easing: Easing.out(Easing.quad),
+          duration: 480,
+          easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
       ),
@@ -3040,43 +3348,112 @@ export default function GameScreen() {
     }
   };
 
-  const triggerFlyToTarget = (indices: number[], sourceAsset?: any) => {
-    const root = gameRootRef.current;
-    const boardView = boardContainerRef.current;
-    const targetView = targetBadgeRef.current;
-    const generation = targetFlightGeneration.current;
-    const targetAsset = sourceAsset || TARGET_ASSETS[lvlCfg.targetType];
-    const fallbackToCountOnly = () => {
-      setTimeout(() => {
-        if (generation === targetFlightGeneration.current) {
-          setTargetCount((count) => Math.max(0, count - indices.length));
-        }
-      }, 870);
-    };
+  const pulseTargetBadge = (targetId: TargetId) => {
+    const values = [targetBadgeScale[targetId], targetCountScale[targetId]];
+    values.forEach((value) => {
+      value.stopAnimation();
+      value.setValue(1);
+      Animated.sequence([
+        Animated.timing(value, {
+          toValue: 1.28,
+          duration: 90,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(value, {
+          toValue: 1,
+          duration: 130,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    });
 
-    if (!root || !boardView || !targetView) {
-      fallbackToCountOnly();
+  };
+
+  const completeTargetFlight = (id: string, targetId: TargetId, generation: number) => {
+    if (
+      generation !== targetFlightGeneration.current ||
+      completedTargetFlightsRef.current.has(id)
+    ) {
       return;
     }
 
-    root.measureInWindow((rootX, rootY) => {
-      boardView.measureInWindow((boardX, boardY) => {
-        targetView.measureInWindow((targetX, targetY, targetWidth, targetHeight) => {
-          const targetCenterX = targetX - rootX + targetWidth / 2;
-          const targetCenterY = targetY - rootY + targetHeight / 2;
+    completedTargetFlightsRef.current.add(id);
+    const timeout = targetFlightTimeoutsRef.current.get(id);
+    if (timeout) {
+      clearTimeout(timeout);
+      targetFlightTimeoutsRef.current.delete(id);
+    }
+    setTargetFlights((flights) => flights.filter((flight) => flight.id !== id));
+    if (targetId === 'crate') {
+      setCrateTargetRemaining((count) => Math.max(0, count - 1));
+    } else {
+      setCollectionRemaining((count) => Math.max(0, count - 1));
+    }
+    pulseTargetBadge(targetId);
+    pendingTargetFlightsRef.current = Math.max(0, pendingTargetFlightsRef.current - 1);
+    if (pendingTargetFlightsRef.current === 0 && pendingStableBoardRef.current) {
+      const pendingBoard = pendingStableBoardRef.current;
+      pendingStableBoardRef.current = null;
+      finishStableBoardRef.current(pendingBoard.board, pendingBoard.remainingMoves);
+    }
+  };
 
-          indices.forEach((index, flightIndex) => {
+  const triggerFlyToTarget = (
+    targetId: TargetId,
+    indices: number[],
+    sourceAsset?: any,
+  ) => {
+    const root = gameRootRef.current;
+    const boardView = boardContainerRef.current;
+    const targetView = targetBadgeRefs.current[targetId];
+    const generation = targetFlightGeneration.current;
+    const targetAsset =
+      sourceAsset ||
+      (targetId === 'crate' ? TARGET_ASSETS.crate : CANDY_ASSETS[collectionColorRef.current]);
+
+    indices.forEach((index, flightIndex) => {
+      const id = [
+        'target-flight',
+        generation,
+        ++targetFlightSequenceRef.current,
+        targetId,
+        index,
+        flightIndex,
+      ].join('-');
+      pendingTargetFlightsRef.current += 1;
+      const fallbackDelay = root && boardView && targetView ? 1600 : 870;
+      targetFlightTimeoutsRef.current.set(
+        id,
+        setTimeout(() => completeTargetFlight(id, targetId, generation), fallbackDelay),
+      );
+      if (!root || !boardView || !targetView) return;
+
+      root.measureInWindow((rootX, rootY) => {
+        if (generation !== targetFlightGeneration.current) return;
+        boardView.measureInWindow((boardX, boardY) => {
+          if (generation !== targetFlightGeneration.current) return;
+          targetView.measureInWindow((targetX, targetY, targetWidth, targetHeight) => {
+            if (
+              generation !== targetFlightGeneration.current ||
+              completedTargetFlightsRef.current.has(id)
+            ) {
+              return;
+            }
+
             const startX = boardX - rootX + 7 + (index % COLS) * tileSize + tileSize / 2;
             const startY =
               boardY - rootY + 7 + Math.floor(index / COLS) * tileSize + tileSize / 2;
+            const targetCenterX = targetX - rootX + targetWidth / 2;
+            const targetCenterY = targetY - rootY + targetHeight / 2;
             const progress = new Animated.Value(0);
             const pop = new Animated.Value(0);
-            const id = `target-flight-${generation}-${Date.now()}-${index}-${flightIndex}`;
-
             setTargetFlights((flights) => [
               ...flights,
               {
                 id,
+                targetId,
                 progress,
                 pop,
                 generation,
@@ -3085,42 +3462,26 @@ export default function GameScreen() {
                 startY,
                 targetX: targetCenterX,
                 targetY: targetCenterY,
+                arcHeight: Math.min(54, Math.max(24, Math.abs(targetCenterY - startY) * 0.1 + 18)),
+                rotation: (flightIndex % 2 === 0 ? 1 : -1) * 16,
               },
             ]);
             Animated.sequence([
               Animated.timing(pop, {
                 toValue: 1,
-                duration: 220,
-                easing: Easing.out(Easing.quad),
+                duration: 120,
+                easing: Easing.out(Easing.back(1.25)),
                 useNativeDriver: true,
               }),
+              Animated.delay(120),
               Animated.timing(progress, {
                 toValue: 1,
-                duration: 650,
+                duration: 400,
                 easing: Easing.inOut(Easing.cubic),
                 useNativeDriver: true,
               }),
-            ]).start(({ finished }) => {
-              if (!finished || generation !== targetFlightGeneration.current) return;
-              setTargetFlights((flights) => flights.filter((flight) => flight.id !== id));
-              setTargetCount((count) => Math.max(0, count - 1));
-              Animated.sequence([
-                Animated.timing(targetPulse, {
-                  toValue: 1.25,
-                  duration: 100,
-                  easing: Easing.out(Easing.quad),
-                  useNativeDriver: true,
-                }),
-                Animated.timing(targetPulse, {
-                  toValue: 1,
-                  duration: 140,
-                  easing: Easing.inOut(Easing.quad),
-                  useNativeDriver: true,
-                }),
-              ]).start();
-            });
+            ]).start(() => completeTargetFlight(id, targetId, generation));
           });
-
         });
       });
     });
@@ -3250,6 +3611,15 @@ export default function GameScreen() {
     setShowSugarCrush(false);
     specialResolutionGenerationRef.current += 1;
     targetFlightGeneration.current += 1;
+    if (colorBombResolutionTimeoutRef.current) {
+      clearTimeout(colorBombResolutionTimeoutRef.current);
+      colorBombResolutionTimeoutRef.current = null;
+    }
+    targetFlightTimeoutsRef.current.forEach((timeout) => clearTimeout(timeout));
+    targetFlightTimeoutsRef.current.clear();
+    completedTargetFlightsRef.current.clear();
+    pendingTargetFlightsRef.current = 0;
+    pendingStableBoardRef.current = null;
     setTargetFlights([]);
     setColorBombFireballs([]);
     setFlyingFishEffect(null);
@@ -3272,9 +3642,12 @@ export default function GameScreen() {
       (total, hitPoints) => total + hitPoints,
       0,
     );
-    setTargetCount(initialCrateHitPoints + lvlCfg.collectionTarget);
+    setCrateTargetRemaining(initialCrateHitPoints);
     setScore(0);
-    targetPulse.setValue(1);
+    targetBadgeScale.crate.setValue(1);
+    targetBadgeScale.collection.setValue(1);
+    targetCountScale.crate.setValue(1);
+    targetCountScale.collection.setValue(1);
     scorePulse.setValue(1);
     const crateSet = new Set(startingCrates);
     let newBoard: string[] = [];
@@ -3363,7 +3736,7 @@ export default function GameScreen() {
     movesRef.current = lvlCfg.moves;
     setGameOver(false);
     gameOverRef.current = false;
-    isAnimatingRef.current = false;
+    finishBoardAnimation();
     touchStartRef.current = null;
     setResult(null);
     setMatchedIndicesState([]);
@@ -3567,7 +3940,7 @@ export default function GameScreen() {
   skipMatchedBurst = false,
   shatterMatchedCandies = false,
 ) => {
-  isAnimatingRef.current = true;
+  beginBoardAnimation();
   soundManager.playPop();
   setMatchedIndicesState(matchedIndices);
 
@@ -3583,6 +3956,7 @@ export default function GameScreen() {
   }
 
   Animated.delay(220).start(() => {
+    if (!isAnimatingRef.current) return;
     setMatchedIndicesState([]);
     if (shatterMatchedCandies) setShatteringIndices([]);
     soundManager.playPop();
@@ -3641,15 +4015,15 @@ export default function GameScreen() {
     });
     if (crateHitIndices.size > 0) {
       triggerBoardBurst(Array.from(crateHitIndices), true);
-      triggerFlyToTarget(Array.from(crateHitIndices));
+      triggerFlyToTarget('crate', Array.from(crateHitIndices), TARGET_ASSETS.crate);
       addScore(crateHitIndices.size * 60);
     }
     if (collectedIndices.length > 0) {
       const collectedCount = Math.min(collectionRemainingRef.current, collectedIndices.length);
       if (collectedCount > 0) {
         collectionRemainingRef.current -= collectedCount;
-        setCollectionRemaining(collectionRemainingRef.current);
         triggerFlyToTarget(
+          'collection',
           collectedIndices.slice(0, collectedCount),
           CANDY_ASSETS[collectionColorRef.current],
         );
@@ -3846,13 +4220,22 @@ export default function GameScreen() {
           candyIdsRef.current = playableBoard.candyIds;
           setBoard(playableBoard.board);
         }
-        isAnimatingRef.current = false;
+        finishBoardAnimation();
         finishStableBoard(playableBoard.board, movesRef.current);
       }
     };
 
     if (anims.length > 0) {
-      Animated.parallel(anims).start(continueCascade);
+      Animated.parallel(anims).start(({ finished }) => {
+        if (!finished) {
+          if (!isAnimatingRef.current) return;
+          tileDropAnimsRef.current.forEach((animation) => {
+            animation.stopAnimation();
+            animation.setValue(0);
+          });
+        }
+        continueCascade();
+      });
     } else {
       continueCascade();
     }
@@ -3895,7 +4278,7 @@ export default function GameScreen() {
     );
     const activatedSpecials = new Set<number>();
     const generation = specialResolutionGenerationRef.current;
-    isAnimatingRef.current = true;
+    beginBoardAnimation();
 
     const addBlastCell = (index: number) => {
       if (index < 0 || index >= currentBoard.length || !isPlayableIndex(index)) return;
@@ -4053,7 +4436,7 @@ export default function GameScreen() {
       if (generation === specialResolutionGenerationRef.current) {
         setFlyingFishEffect(null);
         setStripedBeamEffects([]);
-        isAnimatingRef.current = false;
+        finishBoardAnimation();
       }
     });
   };
@@ -4131,6 +4514,10 @@ export default function GameScreen() {
     const collectionComplete =
       objectiveRef.current === 'crates' || collectionRemainingRef.current <= 0;
     if (cratesComplete && collectionComplete) {
+      if (pendingTargetFlightsRef.current > 0) {
+        pendingStableBoardRef.current = { board: stableBoard, remainingMoves };
+        return;
+      }
       if (remainingMoves > 0 && !sugarCrushStartedRef.current) {
         startSugarCrush(stableBoard, remainingMoves);
       } else {
@@ -4140,6 +4527,7 @@ export default function GameScreen() {
     }
     if (remainingMoves <= 0) finishLevelLoss();
   };
+  finishStableBoardRef.current = finishStableBoard;
 
   const deactivateBooster = () => {
     activeBoosterRef.current = null;
@@ -4196,7 +4584,7 @@ export default function GameScreen() {
 
     const dx = ((secondIndex % COLS) - (firstIndex % COLS)) * tileSize;
     const dy = (Math.floor(secondIndex / COLS) - Math.floor(firstIndex / COLS)) * tileSize;
-    isAnimatingRef.current = true;
+    beginBoardAnimation();
     setDraggedIndex(firstIndex);
     setSwapTargetIndex(secondIndex);
     dragPosition.setValue({ x: 0, y: 0 });
@@ -4206,15 +4594,21 @@ export default function GameScreen() {
       Animated.timing(dragPosition, {
         toValue: { x: dx, y: dy },
         duration: 180,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(swapPosition, {
         toValue: { x: -dx, y: -dy },
         duration: 180,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
-    ]).start(() => {
+    ]).start(({ finished }) => {
       clearDrag();
+      if (!finished) {
+        finishBoardAnimation();
+        return;
+      }
       boardRef.current = swappedBoard;
       candyIdsRef.current = swappedCandyIds;
       setBoard(swappedBoard);
@@ -4238,7 +4632,7 @@ export default function GameScreen() {
           true,
         );
       } else {
-        isAnimatingRef.current = false;
+        finishBoardAnimation();
       }
     });
   };
@@ -4357,7 +4751,7 @@ export default function GameScreen() {
     otherIndex: number,
     consumesMove = true,
   ) => {
-    isAnimatingRef.current = true;
+    beginBoardAnimation();
     setSpinningBombIndex(bombIndex);
     setBombOverlayPosition(null);
     setShowSupernova(false);
@@ -4397,13 +4791,14 @@ export default function GameScreen() {
     soundManager.playBlast();
 
     const blastBoard = [...boardRef.current];
+    const clearsAllColors = targetColor === 'bomb';
     const targetCandyColor = getCandyColor(targetColor) || targetColor;
     const matchedIndices: number[] = [bombIndex];
     const targetIndices: number[] = [];
 
     blastBoard.forEach((candy, idx) => {
       if (
-        getCandyColor(candy || '') === targetCandyColor &&
+        (clearsAllColors || getCandyColor(candy || '') === targetCandyColor) &&
         idx !== bombIndex &&
         isPlayableIndex(idx) &&
         !crateRef.current.includes(idx)
@@ -4417,8 +4812,44 @@ export default function GameScreen() {
     const generation = targetFlightGeneration.current;
     const activationStartedAt = Date.now();
     let detonationStarted = false;
+    let blastResolved = false;
+    const finishBlast = () => {
+      if (blastResolved || generation !== targetFlightGeneration.current) return;
+      blastResolved = true;
+      if (colorBombResolutionTimeoutRef.current) {
+        clearTimeout(colorBombResolutionTimeoutRef.current);
+        colorBombResolutionTimeoutRef.current = null;
+      }
+      bombLiftAnim.stopAnimation();
+      bombBlastAnim.stopAnimation();
+      supernovaAnim.stopAnimation();
+      screenShakeAnim.stopAnimation();
+      bombSpinLoop.current?.stop();
+      bombSpinLoop.current = null;
+      bombHaloLoop.current?.stop();
+      bombHaloLoop.current = null;
+      setShowSupernova(false);
+      setSupernovaCenter(null);
+      setColorBombFireballs([]);
+      setColorBombCracks([]);
+      setShatteringIndices([]);
+      setMatchedIndicesState([]);
+      setSpinningBombIndex(null);
+      setBombOverlayPosition(null);
+      applyGravityAndFill(blastBoard, matchedIndices, remainingMoves, [], [], false, true);
+    };
+    colorBombResolutionTimeoutRef.current = setTimeout(() => {
+      console.error('Color Bomb animation timed out; resolving the blast safely.');
+      finishBlast();
+    }, 8000);
     const detonateBlast = (centerX: number, centerY: number) => {
-      if (generation !== targetFlightGeneration.current || detonationStarted) return;
+      if (
+        generation !== targetFlightGeneration.current ||
+        detonationStarted ||
+        blastResolved
+      ) {
+        return;
+      }
       detonationStarted = true;
       setSupernovaCenter({ x: centerX, y: centerY });
       setShowSupernova(true);
@@ -4476,30 +4907,17 @@ export default function GameScreen() {
           useNativeDriver: true,
         }),
       ]).start(({ finished }) => {
-        if (!finished || generation !== targetFlightGeneration.current) return;
-        setShowSupernova(false);
-        setSupernovaCenter(null);
-        setColorBombFireballs([]);
-        setColorBombCracks([]);
-        setShatteringIndices([]);
-        setSpinningBombIndex(null);
-        setBombOverlayPosition(null);
-        bombSpinLoop.current?.stop();
-        bombSpinLoop.current = null;
-        bombHaloLoop.current?.stop();
-        bombHaloLoop.current = null;
-        applyGravityAndFill(blastBoard, matchedIndices, remainingMoves, [], [], false, true);
+        if (generation !== targetFlightGeneration.current || blastResolved) return;
+        if (!finished) {
+          finishBlast();
+          return;
+        }
+        finishBlast();
       });
     };
     if (!gameRootRef.current || !boardContainerRef.current) {
       triggerBoardBurst(matchedIndices, false);
-      setSpinningBombIndex(null);
-      setBombOverlayPosition(null);
-      bombSpinLoop.current?.stop();
-      bombSpinLoop.current = null;
-      bombHaloLoop.current?.stop();
-      bombHaloLoop.current = null;
-      applyGravityAndFill(blastBoard, matchedIndices, remainingMoves, [], [], false, true);
+      finishBlast();
       return;
     }
 
@@ -4527,7 +4945,11 @@ export default function GameScreen() {
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }).start(({ finished }) => {
-          if (!finished || generation !== targetFlightGeneration.current) return;
+          if (generation !== targetFlightGeneration.current || blastResolved) return;
+          if (!finished) {
+            finishBlast();
+            return;
+          }
 
           setMatchedIndicesState([bombIndex]);
           if (targetIndices.length === 0) {
@@ -4584,7 +5006,11 @@ export default function GameScreen() {
           setColorBombFireballs(fireballs);
           setColorBombCracks(cracks);
           Animated.parallel(beamAnimations).start(({ finished: beamsFinished }) => {
-            if (!beamsFinished || generation !== targetFlightGeneration.current) return;
+            if (generation !== targetFlightGeneration.current || blastResolved) return;
+            if (!beamsFinished) {
+              finishBlast();
+              return;
+            }
             setMatchedIndicesState(matchedIndices);
             setShatteringIndices(matchedIndices);
             triggerCandyShatter(
@@ -4619,6 +5045,7 @@ export default function GameScreen() {
 
     return targetIndex;
   };
+  const getSwipeThreshold = () => Math.max(12, Math.min(20, tileSize * 0.28));
 
   const handleSwipeMove = (startIndex: number, direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => {
     const targetIndex = getSwapTarget(startIndex, direction);
@@ -4634,7 +5061,7 @@ export default function GameScreen() {
     const dy = (Math.floor(targetIndex / COLS) - Math.floor(startIndex / COLS)) * tileSize;
 
     soundManager.playSwap();
-    isAnimatingRef.current = true;
+    beginBoardAnimation();
     setDraggedIndex(startIndex);
     setSwapTargetIndex(targetIndex);
 
@@ -4645,14 +5072,21 @@ export default function GameScreen() {
       Animated.timing(dragPosition, {
         toValue: { x: dx, y: dy },
         duration: 180,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(swapPosition, {
         toValue: { x: -dx, y: -dy },
         duration: 180,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
-    ]).start(() => {
+    ]).start(({ finished }) => {
+      if (!finished) {
+        clearDrag();
+        finishBoardAnimation();
+        return;
+      }
       if (isColorSpecial(piece1) && isColorSpecial(piece2)) {
         clearDrag();
         const swapped = [...currentBoard];
@@ -4698,11 +5132,21 @@ export default function GameScreen() {
       if (!isValidMatch) {
         soundManager.playInvalid();
         Animated.parallel([
-          Animated.timing(dragPosition, { toValue: { x: 0, y: 0 }, duration: 160, useNativeDriver: true }),
-          Animated.timing(swapPosition, { toValue: { x: 0, y: 0 }, duration: 160, useNativeDriver: true }),
+          Animated.timing(dragPosition, {
+            toValue: { x: 0, y: 0 },
+            duration: 180,
+            easing: Easing.out(Easing.back(1.15)),
+            useNativeDriver: true,
+          }),
+          Animated.timing(swapPosition, {
+            toValue: { x: 0, y: 0 },
+            duration: 180,
+            easing: Easing.out(Easing.back(1.15)),
+            useNativeDriver: true,
+          }),
         ]).start(() => {
           clearDrag();
-          isAnimatingRef.current = false;
+          finishBoardAnimation();
         });
       } else {
         clearDrag();
@@ -4746,7 +5190,7 @@ export default function GameScreen() {
     const { x, y } = getPointerPosition(event);
     const dx = x - touchStartRef.current.x;
     const dy = y - touchStartRef.current.y;
-    const threshold = 18;
+    const threshold = getSwipeThreshold();
 
     if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
       if (activeBoosterRef.current) {
@@ -4772,7 +5216,8 @@ export default function GameScreen() {
     if (!start || start.index !== index || !activeBoosterRef.current) return;
 
     const { x, y } = getPointerPosition(event);
-    if (Math.abs(x - start.x) > 18 || Math.abs(y - start.y) > 18) return;
+    const threshold = getSwipeThreshold();
+    if (Math.abs(x - start.x) > threshold || Math.abs(y - start.y) > threshold) return;
     handleBoosterBoardTap(index);
   };
 
@@ -4812,7 +5257,7 @@ export default function GameScreen() {
           }
 
           const { dx, dy } = gestureState;
-          const threshold = 18;
+          const threshold = getSwipeThreshold();
           if (Math.abs(dx) <= threshold && Math.abs(dy) <= threshold) return;
 
           swipeHandled = true;
@@ -4829,8 +5274,8 @@ export default function GameScreen() {
           if (
             !swipeHandled &&
             activeBoosterRef.current &&
-            Math.abs(gestureState.dx) <= 18 &&
-            Math.abs(gestureState.dy) <= 18
+            Math.abs(gestureState.dx) <= getSwipeThreshold() &&
+            Math.abs(gestureState.dy) <= getSwipeThreshold()
           ) {
             handleBoosterBoardTapRef.current(index);
           }
@@ -4846,11 +5291,6 @@ export default function GameScreen() {
   const impactAnimationsByIndex = new Map(
     colorBombCracks.map((crack) => [crack.index, crack.progress]),
   );
-  const adRewardMilestones = [
-    { count: 4, name: 'Bomb', icon: '💣', reward: 'Bomb Booster' },
-    { count: 8, name: 'Hammer', icon: '🔨', reward: 'Hammer Booster' },
-    { count: 12, name: 'Color Bomb', icon: '', reward: 'Color Bomb' },
-  ];
   const renderBoosterIcon = (booster: BoosterType, fontSize = 26) => {
     if (booster === 'hand') return <Text style={{ fontSize }}>🖐️</Text>;
     if (booster === 'bomb') return <Text style={{ fontSize }}>💣</Text>;
@@ -4900,6 +5340,48 @@ export default function GameScreen() {
           backgroundColor: '#8F9AA8',
         }} />
       </View>
+    );
+  };
+  const renderRewardBoosterIcon = (booster: BoosterType) => {
+    if (booster === 'hammer') {
+      return <View style={styles.rewardHammerIcon}>{renderBoosterIcon('hammer', 32)}</View>;
+    }
+    if (booster === 'hand') {
+      return (
+        <View style={styles.rewardHandIcon}>
+          {[0, 1, 2, 3].map((finger) => (
+            <View key={finger} style={[styles.rewardHandFinger, { left: 3 + finger * 6 }]} />
+          ))}
+          <View style={styles.rewardHandPalm} />
+          <View style={styles.rewardHandThumb} />
+        </View>
+      );
+    }
+    if (booster === 'bomb') {
+      return (
+        <View style={styles.rewardBombIcon}>
+          <View style={styles.rewardBombFuse} />
+          <View style={styles.rewardBombFuseSpark} />
+          <View style={styles.rewardBombShine} />
+        </View>
+      );
+    }
+    if (booster === 'stripedBrush') {
+      return (
+        <View style={styles.rewardBrushIcon}>
+          <View style={styles.rewardBrushHandle} />
+          <View style={styles.rewardBrushFerrule} />
+          <View style={styles.rewardBrushHead} />
+          <View style={styles.rewardBrushBristles} />
+        </View>
+      );
+    }
+    return (
+      <Image
+        source={CANDY_ASSETS.bomb}
+        style={styles.rewardRowIconImage}
+        resizeMode="contain"
+      />
     );
   };
   const currentLevelTranslateY = currentLevelFloat.interpolate({
@@ -5888,7 +6370,7 @@ export default function GameScreen() {
             disabled={!inventoryLoaded}
             style={[styles.homeDockItem, { opacity: inventoryLoaded ? 1 : 0.55 }]}
             onPress={() => {
-              rewardedAdPurposeRef.current = 'milestone';
+              rewardedAdPurposeRef.current = 'free-reward';
               setRewardToast(null);
               setActiveModal('earn');
             }}
@@ -5976,7 +6458,7 @@ export default function GameScreen() {
                     ]}
                   >
                     <View pointerEvents="none" style={styles.rewardWatchGloss} />
-                    <Text style={styles.rewardWatchIcon}>▶</Text>
+                    <View style={styles.rewardPlayIcon} />
                     <Text style={styles.rewardWatchText}>
                       {isRewardedAdShowing
                         ? 'Ad in progress...'
@@ -6042,7 +6524,11 @@ export default function GameScreen() {
               onPress={() => setActiveModal(null)}
               style={StyleSheet.absoluteFill}
             />
-            <View style={styles.rewardCard}>
+            <LinearGradient
+              colors={['#FF5CA8', '#D92B7A']}
+              locations={[0, 1]}
+              style={styles.rewardCard}
+            >
               <View pointerEvents="none" style={styles.rewardCardShine} />
               <View style={styles.rewardHeader}>
                 <View style={styles.rewardTitleBadge}>
@@ -6054,157 +6540,160 @@ export default function GameScreen() {
                   onPress={() => setActiveModal(null)}
                   style={styles.rewardCloseButton}
                 >
-                  <Text style={styles.rewardCloseText}>×</Text>
+                  <View style={[styles.rewardCloseLine, { transform: [{ rotate: '45deg' }] }]} />
+                  <View style={[styles.rewardCloseLine, { transform: [{ rotate: '-45deg' }] }]} />
                 </TouchableOpacity>
               </View>
-              <Text style={styles.rewardSubtitle}>Watch Ads & Earn Boosters</Text>
-              <View style={styles.rewardProgressCount}>
-                <Text style={styles.rewardProgressText}>
-                  Ads Watched: {adsWatchedCount} / 12
-                </Text>
-              </View>
-
-              <View style={styles.rewardMilestones}>
-                <View style={styles.rewardProgressTrack}>
-                  <View
-                    style={[
-                      styles.rewardProgressFill,
-                      { width: `${(adsWatchedCount / 12) * 100}%` },
-                    ]}
-                  />
-                  <View pointerEvents="none" style={styles.rewardStripeLayer}>
-                    {Array.from({ length: 14 }, (_, index) => (
-                      <View
-                        key={`reward-stripe-${index}`}
-                        style={[
-                          styles.rewardStripe,
-                          { left: index * 24 - 10 },
-                        ]}
-                      />
-                    ))}
-                  </View>
-                </View>
-                {adRewardMilestones.map((milestone) => {
-                  const claimed =
-                    adsWatchedCount >= milestone.count ||
-                    (milestone.count === 12 && rewardToast?.includes('Color Bomb') === true);
+              <View style={styles.rewardRows}>
+                {REWARD_AD_ITEMS.map((item) => {
+                  const progress = rewardAdProgress[item.id] ?? 0;
+                  const adIsReady = hasRewardedAdReady && !isRewardedAdShowing;
+                  const isActive = activeRewardAdItem === item.id;
                   return (
                     <View
-                      key={`ad-milestone-${milestone.count}`}
+                      key={item.id}
                       style={[
-                        styles.rewardMilestoneMarker,
-                        { left: `${(milestone.count / 12) * 100}%` },
+                        styles.rewardRowCard,
+                        item.id === 'hand' && styles.rewardRowCardLast,
                       ]}
                     >
-                      <View
-                        style={[
-                          styles.rewardMilestoneIcon,
-                          claimed && styles.rewardMilestoneIconClaimed,
-                        ]}
-                      >
-                        {milestone.count === 12 ? (
+                      <View style={styles.rewardRowIconBadge}>
+                        <LinearGradient
+                          colors={['#FFF1A8', '#FFC43D']}
+                          style={StyleSheet.absoluteFill}
+                        />
+                        {item.id === 'colorBomb' ? (
                           <Image
                             source={CANDY_ASSETS.bomb}
-                            style={styles.rewardColorBombIcon}
+                            style={styles.rewardRowIconImage}
                             resizeMode="contain"
                           />
                         ) : (
-                          <Text style={styles.rewardMilestoneEmoji}>{milestone.icon}</Text>
+                          renderRewardBoosterIcon(item.booster)
                         )}
-                        {claimed ? <Text style={styles.rewardMilestoneCheck}>✓</Text> : null}
                       </View>
-                      <Text style={styles.rewardMilestoneLabel}>{milestone.count} Ads</Text>
+                      <View style={styles.rewardRowDetails}>
+                        <Text style={styles.rewardItemTitle}>{item.title}</Text>
+                        <View style={styles.rewardRowProgressLine}>
+                          <View
+                            accessibilityLabel={`${progress} of ${item.target} ads`}
+                            accessibilityRole="progressbar"
+                            accessibilityValue={{ min: 0, max: item.target, now: progress }}
+                            style={styles.rewardItemTrack}
+                          >
+                            <LinearGradient
+                              colors={['#FFB703', '#FF8C00']}
+                              style={[styles.rewardItemFill, { width: `${(progress / item.target) * 100}%` }]}
+                            />
+                          </View>
+                          <Text style={styles.rewardItemCount}>
+                            {progress} / {item.target} Ads
+                          </Text>
+                        </View>
+                      </View>
+                      <RewardTouchable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Watch ad for ${item.title}`}
+                        disabled={!inventoryLoaded || !adIsReady || activeRewardAdItem !== null}
+                        activeOpacity={0.78}
+                        onPress={() => { void watchFreeReward(item.id); }}
+                        style={styles.rewardItemWatchButton}
+                      >
+                        <LinearGradient
+                          colors={['#2ED573', '#1E9E52']}
+                          style={StyleSheet.absoluteFill}
+                        />
+                        <View pointerEvents="none" style={styles.rewardWatchGloss} />
+                        {isActive ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <View style={styles.rewardPlayIcon} />
+                        )}
+                        <Text style={[styles.rewardWatchText, styles.rewardItemWatchText]}>
+                          {isActive ? 'WATCHING' : 'WATCH'}
+                        </Text>
+                      </RewardTouchable>
                     </View>
                   );
                 })}
               </View>
-
-              <View style={styles.rewardList}>
-                {adRewardMilestones.map((milestone) => (
-                  <View key={`reward-row-${milestone.count}`} style={styles.rewardRow}>
-                    <View style={styles.rewardRowIcon}>
-                      {milestone.count === 12 ? (
-                        <Image
-                          source={CANDY_ASSETS.bomb}
-                          style={styles.rewardRowColorBomb}
-                          resizeMode="contain"
-                        />
-                      ) : (
-                        <Text style={styles.rewardRowEmoji}>{milestone.icon}</Text>
-                      )}
-                    </View>
-                    <Text style={styles.rewardRowText}>
-                      {milestone.count} Ads  ·  +1 {milestone.reward}
-                    </Text>
-                    {(adsWatchedCount >= milestone.count ||
-                      (milestone.count === 12 && rewardToast?.includes('Color Bomb') === true)) ? (
-                      <Text style={styles.rewardRowCheck}>✓</Text>
-                    ) : null}
-                  </View>
-                ))}
-              </View>
-
-              {rewardToast ? (
-                <View style={styles.rewardToast}>
-                  <Text style={styles.rewardToastText}>{rewardToast}</Text>
+              {rewardToast || (!hasRewardedAdReady && !isRewardedAdShowing) ? (
+                <View
+                  style={[
+                    styles.rewardAdStatus,
+                    rewardToast && styles.rewardAdStatusSuccess,
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                    accessibilityLiveRegion="polite"
+                    accessibilityRole={rewardedAdError && !rewardToast ? 'alert' : undefined}
+                    style={styles.rewardAdStatusText}
+                  >
+                    {rewardToast ??
+                      rewardedAdError ??
+                      (rewardedAdLoading ||
+                      unityRewardedAdLoading ||
+                      levelPlayRewardedAdLoading
+                        ? 'Loading rewarded ad...'
+                        : 'Ads are temporarily unavailable')}
+                  </Text>
+                  {!hasRewardedAdReady &&
+                  !isRewardedAdShowing &&
+                  !rewardedAdLoading &&
+                  !unityRewardedAdLoading &&
+                  !levelPlayRewardedAdLoading ? (
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={retryRewardedAdLoad}
+                      style={styles.rewardRetryButton}
+                    >
+                      <Text style={styles.rewardRetryText}>Retry</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
               ) : null}
-              {rewardedAdError ? (
-                <Text accessibilityRole="alert" style={styles.rewardAdError}>
-                  {rewardedAdError}
-                </Text>
-              ) : null}
-              <TouchableOpacity
-                accessibilityRole="button"
-                accessibilityLabel="Watch rewarded ad to earn one progress"
-                disabled={
-                  !inventoryLoaded ||
-                  !hasRewardedAdReady ||
-                  isRewardedAdShowing
-                }
-                activeOpacity={0.82}
-                onPress={() => {
-                  rewardedAdPurposeRef.current = 'milestone';
-                  void showRewardedAd();
-                }}
-                style={[
-                  styles.rewardWatchButton,
-                  (!inventoryLoaded ||
-                    !hasRewardedAdReady ||
-                    isRewardedAdShowing) &&
-                    styles.rewardWatchButtonDisabled,
-                ]}
-              >
-                <View pointerEvents="none" style={styles.rewardWatchGloss} />
-                <Text style={styles.rewardWatchIcon}>▶</Text>
-                <Text style={styles.rewardWatchText}>
-                  {isRewardedAdShowing
-                    ? 'Ad in progress...'
-                    : hasRewardedAdReady
-                      ? 'Watch Ad (+1)'
-                      : rewardedAdLoading ||
-                          unityRewardedAdLoading ||
-                          levelPlayRewardedAdLoading ||
-                          !inventoryLoaded
-                        ? 'Loading Ad...'
-                        : 'Ad unavailable'}
-                </Text>
-              </TouchableOpacity>
-              {rewardedAdError && rewardedAdRef.current ? (
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  onPress={retryRewardedAdLoad}
-                  style={styles.rewardRetryButton}
-                >
-                  <Text style={styles.rewardRetryText}>Try Again</Text>
-                </TouchableOpacity>
-              ) : null}
-            </View>
+            </LinearGradient>
           </View>
         </Modal>
       </View>
     );
   }
+  const targetBadges: { id: TargetId; label: string; count: number; source: any }[] = [];
+  if (lvlCfg.objective !== 'collect') {
+    targetBadges.push({
+      id: 'crate',
+      label: 'Crates',
+      count: crateTargetRemaining,
+      source: TARGET_ASSETS.crate,
+    });
+  }
+  if (lvlCfg.objective !== 'crates') {
+    targetBadges.push({
+      id: 'collection',
+      label: `${lvlCfg.collectionColor} candies`,
+      count: collectionRemaining,
+      source: CANDY_ASSETS[lvlCfg.collectionColor],
+    });
+  }
+  const targetTrayAvailableWidth = targetHudWidth > 0
+    ? Math.max(52, targetHudWidth - 71)
+    : 120;
+  const targetIconSize = targetBadges.length > 0
+    ? Math.min(
+        48,
+        Math.max(
+          20,
+          (targetTrayAvailableWidth - 16 - (targetBadges.length - 1) * 4) /
+            targetBadges.length,
+        ),
+      )
+    : 0;
+  const targetTrayWidth =
+    targetBadges.length * targetIconSize +
+    Math.max(0, targetBadges.length - 1) * 4 +
+    16;
     return (
     <View
       ref={gameRootRef}
@@ -6306,32 +6795,69 @@ export default function GameScreen() {
                 </View>
               ))}
             </View>
-            <View style={styles.centerHudBottom}>
-              <View style={styles.targetPocket}>
-                <View pointerEvents="none" style={styles.pocketGloss} />
-                <Text style={styles.pocketLabel}>
-                  {lvlCfg.objective === 'collect'
-                    ? `COLLECT ${lvlCfg.collectionColor.toUpperCase()}`
-                    : lvlCfg.objective === 'hybrid'
-                      ? `HYBRID · ${collectionRemaining}`
-                      : 'CLEAR CRATES'}
-                </Text>
-                <Image
-                  source={
-                    lvlCfg.objective === 'crates'
-                      ? TARGET_ASSETS.crate
-                      : CANDY_ASSETS[lvlCfg.collectionColor]
-                  }
-                  style={styles.targetHudImage}
-                  resizeMode="contain"
-                />
-                <Animated.View
-                  ref={targetBadgeRef}
-                  style={[styles.targetCountBadge, { transform: [{ scale: targetPulse }] }]}
+            <View
+              style={styles.centerHudBottom}
+              onLayout={({ nativeEvent }) => {
+                const width = Math.round(nativeEvent.layout.width);
+                setTargetHudWidth((current) => current === width ? current : width);
+              }}
+            >
+              <View style={styles.targetBadgesRow}>
+                <View
+                  accessibilityLabel="Level targets"
+                  style={[
+                    styles.targetTray,
+                    { width: targetTrayWidth, height: targetIconSize + 10 },
+                  ]}
                 >
-                  <Text style={[styles.targetHudCount, styles.targetCountOutline]}>{targetCount}</Text>
-                  <Text style={styles.targetHudCount}>{targetCount}</Text>
-                </Animated.View>
+                  <LinearGradient
+                    colors={['#FFFEF8', '#FFF4E4', '#F5DEC7']}
+                    style={[StyleSheet.absoluteFill, styles.targetTrayGradient]}
+                  />
+                  <View pointerEvents="none" style={styles.targetTrayGloss} />
+                  <View style={styles.targetTrayItems}>
+                    {targetBadges.map((target) => (
+                      <Animated.View
+                        key={target.id}
+                        accessibilityRole="progressbar"
+                        accessibilityLabel={`${target.label}: ${target.count} remaining`}
+                        accessibilityValue={{ min: 0, max: 1000000, now: target.count }}
+                        style={[
+                          styles.targetTrayItem,
+                          {
+                            width: targetIconSize,
+                            height: targetIconSize,
+                            transform: [{ scale: targetBadgeScale[target.id] }],
+                          },
+                        ]}
+                      >
+                        <Image
+                          source={target.source}
+                          style={{ width: targetIconSize, height: targetIconSize }}
+                          resizeMode="contain"
+                        />
+                        <Animated.View
+                          ref={(view) => {
+                            if (view && typeof view === 'object' && 'measureInWindow' in view) {
+                              targetBadgeRefs.current[target.id] = view;
+                            } else {
+                              delete targetBadgeRefs.current[target.id];
+                            }
+                          }}
+                          style={[
+                            styles.targetCountTextWrap,
+                            { transform: [{ scale: targetCountScale[target.id] }] },
+                          ]}
+                        >
+                          <Text style={[styles.targetHudCount, styles.targetHudCountOutline]}>
+                            {target.count}
+                          </Text>
+                          <Text style={styles.targetHudCount}>{target.count}</Text>
+                        </Animated.View>
+                      </Animated.View>
+                    ))}
+                  </View>
+                </View>
               </View>
 
               <Animated.View
@@ -6505,51 +7031,9 @@ export default function GameScreen() {
               </Animated.View>
             ))}
 
-             {/* Burst Flash Confetti */}
-        {burstDots.map((particle) => (
-          <Animated.View
-            key={particle.id}
-            pointerEvents="none"
-            style={{
-              position: 'absolute',
-              left: particle.x - particle.size * 0.5,
-              top: particle.y - particle.size * 0.5,
-              width: particle.size,
-              height: particle.size,
-              zIndex: 999999,
-              opacity: particle.progress.interpolate({
-                inputRange: [0, 0.7, 1],
-                outputRange: [1, 0.9, 0],
-              }),
-              transform: [
-                {
-                  translateX: particle.progress.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [0, particle.dx],
-                  }),
-                },
-                {
-                  translateY: particle.progress.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [0, particle.dy],
-                  }),
-                },
-                {
-                  rotate: particle.progress.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: ['0deg', `${particle.rotation}deg`],
-                  }),
-                },
-              ],
-            }}
-          >
-            <Image
-              source={fxConfettiImg}
-              style={{ width: particle.size, height: particle.size }}
-              resizeMode="contain"
-            />
-          </Animated.View>
-        ))}
+            {burstDots.map((particle) => (
+              <CodeConfettiParticle key={particle.id} particle={particle} />
+            ))}
 
             {stripedBeamEffects.map((beam) => {
               const isRow = beam.direction === 'row';
@@ -7178,7 +7662,7 @@ export default function GameScreen() {
                   : lvlCfg.objective === 'hybrid'
                     ? 'You cleared the crates and collection target!'
                     : 'You cleared every crate!'
-                : `${targetCount} targets left`}
+                : `${crateTargetRemaining + collectionRemaining} targets left`}
             </Text>
             {result === 'lose' ? (
               <>
@@ -7382,37 +7866,44 @@ export default function GameScreen() {
 
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         {targetFlights.map((flight) => {
-          const middleX = (flight.startX + flight.targetX) / 2;
-          const middleY = Math.min(flight.startY, flight.targetY) - 50;
-          const scale = flight.progress.interpolate({
-            inputRange: [0, 1],
-            outputRange: [0, -0.9],
-          });
           const popScale = flight.pop.interpolate({
             inputRange: [0, 1],
             outputRange: [1, 1.55],
+          });
+          const shrinkScale = flight.progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [1, 0.35],
+          });
+          const flightScale = Animated.multiply(popScale, shrinkScale);
+          const rotation = flight.progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: ['0deg', `${flight.rotation}deg`],
           });
           const glowOpacity = flight.pop.interpolate({
             inputRange: [0, 0.25, 0.75, 1],
             outputRange: [0, 0.9, 0.8, 0],
           });
           const tokenSize = Math.max(30, tileSize * 0.62);
+          const linearY = flight.progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [
+              flight.startY - tokenSize / 2,
+              flight.targetY - tokenSize / 2,
+            ],
+          });
+          const arc = Animated.multiply(
+            Animated.multiply(flight.progress, Animated.subtract(1, flight.progress)),
+            flight.arcHeight * 4,
+          );
           const tokenX = flight.progress.interpolate({
             inputRange: [0, 0.5, 1],
             outputRange: [
               flight.startX - tokenSize / 2,
-              middleX - tokenSize / 2,
+              (flight.startX + flight.targetX) / 2 - tokenSize / 2,
               flight.targetX - tokenSize / 2,
             ],
           });
-          const tokenY = flight.progress.interpolate({
-            inputRange: [0, 0.5, 1],
-            outputRange: [
-              flight.startY - tokenSize / 2,
-              middleY - tokenSize / 2,
-              flight.targetY - tokenSize / 2,
-            ],
-          });
+          const tokenY = Animated.subtract(linearY, arc);
 
           return (
             <React.Fragment key={flight.id}>
@@ -7425,8 +7916,13 @@ export default function GameScreen() {
                   width: tokenSize * 1.4,
                   height: tokenSize * 1.4,
                   borderRadius: tokenSize,
-                  backgroundColor: '#FFF0A8',
+                  backgroundColor: 'rgba(255,240,168,0.2)',
+                  borderWidth: 2,
+                  borderColor: '#FFE45B',
                   opacity: glowOpacity,
+                  shadowColor: '#FFE45B',
+                  shadowOpacity: 0.9,
+                  shadowRadius: 10,
                   zIndex: 599,
                   transform: [
                     { translateX: tokenX },
@@ -7448,7 +7944,8 @@ export default function GameScreen() {
                   transform: [
                     { translateX: tokenX },
                     { translateY: tokenY },
-                    { scale: Animated.add(popScale, scale) },
+                    { rotate: rotation },
+                    { scale: flightScale },
                   ],
                 }}
               />
@@ -8501,61 +8998,64 @@ const styles = StyleSheet.create({
   settingsRowValue: { color: '#368D47', fontSize: 12, fontWeight: '900' },
   rewardBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(25, 10, 32, 0.76)',
+    backgroundColor: 'rgba(39, 8, 29, 0.78)',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 18,
+    padding: 2,
   },
   rewardCard: {
     width: '100%',
-    maxWidth: 360,
-    padding: 18,
-    borderRadius: 28,
-    borderWidth: 4,
-    borderColor: '#FFF0AE',
-    backgroundColor: '#F68CB7',
-    shadowColor: '#391642',
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.48,
-    shadowRadius: 18,
-    elevation: 22,
+    maxWidth: 430,
+    maxHeight: SCREEN_HEIGHT - 4,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 26,
+    borderWidth: 5,
+    borderColor: '#FFD23F',
+    shadowColor: '#390D2B',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.55,
+    shadowRadius: 15,
+    elevation: 20,
     overflow: 'hidden',
   },
   rewardCardShine: {
     position: 'absolute',
     top: 0,
-    left: 10,
-    right: 10,
-    height: 84,
-    borderBottomLeftRadius: 54,
-    borderBottomRightRadius: 54,
-    backgroundColor: 'rgba(255,255,255,0.2)',
+    left: 8,
+    right: 8,
+    height: 60,
+    borderBottomLeftRadius: 34,
+    borderBottomRightRadius: 34,
+    backgroundColor: 'rgba(255,255,255,0.16)',
   },
   rewardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 44,
+    minHeight: 34,
   },
   rewardTitleBadge: {
-    paddingHorizontal: 18,
-    paddingVertical: 7,
-    borderRadius: 18,
+    paddingHorizontal: 20,
+    paddingVertical: 3,
+    borderRadius: 17,
     borderWidth: 2,
-    borderColor: '#FFF5D1',
-    backgroundColor: '#BE3679',
-    shadowColor: '#7A164B',
+    borderColor: '#FFB7DD',
+    borderBottomWidth: 4,
+    borderBottomColor: '#8E1856',
+    backgroundColor: '#E6328B',
+    shadowColor: '#831347',
     shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.5,
+    shadowOpacity: 0.55,
     shadowRadius: 4,
-    elevation: 4,
+    elevation: 5,
   },
   rewardTitle: {
-    color: '#FFF9DE',
-    fontSize: 17,
+    color: '#FFFFFF',
+    fontSize: 16,
     fontWeight: '900',
     letterSpacing: 1,
-    textShadowColor: '#8E2454',
+    textShadowColor: '#8E1856',
     textShadowOffset: { width: 0, height: 2 },
     textShadowRadius: 2,
   },
@@ -8563,12 +9063,12 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 0,
     top: -3,
-    width: 34,
-    height: 34,
-    borderRadius: 18,
-    backgroundColor: '#E95C75',
-    borderWidth: 2,
-    borderColor: '#FFF4D1',
+    width: 30,
+    height: 30,
+    borderRadius: 16,
+    backgroundColor: '#FF3B5C',
+    borderWidth: 3,
+    borderColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#8C2548',
@@ -8577,138 +9077,261 @@ const styles = StyleSheet.create({
     shadowRadius: 3,
     elevation: 5,
   },
-  rewardCloseText: { color: '#FFFFFF', fontSize: 24, lineHeight: 26, fontWeight: '900', marginTop: -2 },
-  rewardSubtitle: {
-    marginTop: 10,
-    marginBottom: 8,
-    color: '#FFF9E6',
-    fontSize: 17,
-    fontWeight: '900',
-    textAlign: 'center',
-    textShadowColor: '#A83368',
-    textShadowOffset: { width: 0, height: 2 },
-    textShadowRadius: 3,
-  },
-  rewardProgressCount: {
-    alignSelf: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 5,
-    marginBottom: 5,
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: '#FFF5D1',
-    backgroundColor: '#7D245D',
-  },
-  rewardProgressText: { color: '#FFFFFF', fontSize: 14, fontWeight: '900' },
-  rewardMilestones: { height: 76, position: 'relative', marginBottom: 6 },
-  rewardProgressTrack: {
+  rewardCloseLine: {
     position: 'absolute',
-    top: 13,
-    left: 0,
-    right: 0,
-    height: 17,
+    width: 17,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: '#FFFFFF',
+  },
+  rewardRows: { width: '100%' },
+  rewardRowCard: {
+    width: '100%',
+    height: 60,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 2,
+    paddingHorizontal: 7,
+    borderRadius: 17,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    borderBottomWidth: 3,
+    borderBottomColor: '#E8C5D8',
+    backgroundColor: '#FFF9F2',
+    shadowColor: '#6E174B',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.24,
+    shadowRadius: 4,
+    elevation: 4,
+  },
+  rewardRowCardLast: { marginBottom: 0 },
+  rewardRowIconBadge: {
+    width: 48,
+    height: 48,
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
     overflow: 'hidden',
-    borderRadius: 10,
+    marginRight: 8,
+    borderRadius: 24,
     borderWidth: 2,
-    borderColor: '#FFF4BF',
-    backgroundColor: '#7F2858',
-    shadowColor: '#7B204C',
+    borderColor: '#FFFFFF',
+    backgroundColor: '#FFC43D',
+    shadowColor: '#A85D18',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.5,
+    shadowOpacity: 0.28,
     shadowRadius: 3,
     elevation: 3,
   },
-  rewardProgressFill: {
-    height: '100%',
-    borderRadius: 8,
-    backgroundColor: '#FFE260',
+  rewardRowIconImage: { width: 42, height: 42 },
+  rewardRowDetails: { flex: 1, minWidth: 0, justifyContent: 'center' },
+  rewardItemTitle: {
+    color: '#5A1846',
+    fontSize: 13,
+    fontWeight: '900',
+    lineHeight: 16,
   },
-  rewardStripeLayer: {
-    ...StyleSheet.absoluteFillObject,
-    overflow: 'hidden',
-  },
-  rewardStripe: {
-    position: 'absolute',
-    top: -12,
-    width: 8,
-    height: 42,
-    backgroundColor: 'rgba(255,255,255,0.64)',
-    transform: [{ rotate: '24deg' }],
-  },
-  rewardMilestoneMarker: {
-    position: 'absolute',
-    top: -2,
-    width: 64,
+  rewardRowProgressLine: {
+    flexDirection: 'row',
     alignItems: 'center',
-    transform: [{ translateX: -32 }],
+    marginTop: 3,
+    gap: 6,
   },
-  rewardMilestoneIcon: {
-    width: 35,
-    height: 35,
-    borderRadius: 18,
+  rewardItemTrack: {
+    flex: 1,
+    height: 10,
+    overflow: 'hidden',
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: '#E7B8D1',
+    backgroundColor: '#F2D7E8',
+  },
+  rewardItemFill: {
+    height: '100%',
+    borderRadius: 6,
+  },
+  rewardItemCount: {
+    minWidth: 49,
+    color: '#71304F',
+    fontSize: 10,
+    fontWeight: '900',
+    textAlign: 'right',
+  },
+  rewardHammerIcon: { transform: [{ scale: 1.2 }] },
+  rewardHandIcon: {
+    width: 34,
+    height: 38,
+    position: 'relative',
+    transform: [{ scale: 1.1 }],
+  },
+  rewardHandFinger: {
+    position: 'absolute',
+    top: 2,
+    width: 5,
+    height: 18,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: '#F9D89A',
+    backgroundColor: '#F0A84D',
+  },
+  rewardHandPalm: {
+    position: 'absolute',
+    left: 6,
+    top: 15,
+    width: 23,
+    height: 19,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#F9D89A',
+    backgroundColor: '#EEA04C',
+  },
+  rewardHandThumb: {
+    position: 'absolute',
+    left: 0,
+    top: 17,
+    width: 13,
+    height: 7,
+    borderRadius: 5,
+    borderWidth: 1,
+    borderColor: '#F9D89A',
+    backgroundColor: '#F0A84D',
+    transform: [{ rotate: '-35deg' }],
+  },
+  rewardBombIcon: {
+    width: 31,
+    height: 31,
+    marginTop: 5,
+    marginLeft: -2,
+    borderRadius: 17,
     borderWidth: 2,
-    borderColor: '#FFF4D1',
-    backgroundColor: '#B74380',
+    borderColor: '#FFE0A0',
+    backgroundColor: '#493544',
+    transform: [{ rotate: '-22deg' }, { scale: 1.25 }],
+  },
+  rewardBombFuse: {
+    position: 'absolute',
+    right: -4,
+    top: -5,
+    width: 10,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: '#D79A4D',
+  },
+  rewardBombFuseSpark: {
+    position: 'absolute',
+    right: -8,
+    top: -10,
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: '#FFE45A',
+  },
+  rewardBombShine: {
+    position: 'absolute',
+    left: 6,
+    top: 5,
+    width: 8,
+    height: 5,
+    borderRadius: 5,
+    backgroundColor: '#FFFFFF',
+    opacity: 0.8,
+  },
+  rewardBrushIcon: {
+    width: 36,
+    height: 36,
+    transform: [{ rotate: '-40deg' }, { scale: 1.15 }],
+  },
+  rewardBrushHandle: {
+    position: 'absolute',
+    left: 15,
+    top: 15,
+    width: 7,
+    height: 20,
+    borderRadius: 3,
+    borderWidth: 1,
+    borderColor: '#F3D0A0',
+    backgroundColor: '#B86A42',
+  },
+  rewardBrushFerrule: {
+    position: 'absolute',
+    left: 10,
+    top: 11,
+    width: 17,
+    height: 8,
+    borderRadius: 3,
+    backgroundColor: '#D8E0E7',
+  },
+  rewardBrushHead: {
+    position: 'absolute',
+    left: 8,
+    top: 2,
+    width: 21,
+    height: 12,
+    borderTopLeftRadius: 10,
+    borderTopRightRadius: 10,
+    backgroundColor: '#E65A89',
+  },
+  rewardBrushBristles: {
+    position: 'absolute',
+    left: 10,
+    top: 4,
+    width: 16,
+    height: 2,
+    borderRadius: 2,
+    backgroundColor: '#FFD1DF',
+  },
+  rewardItemWatchButton: {
+    width: 88,
+    height: 39,
+    flexShrink: 0,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#632149',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.5,
+    gap: 5,
+    overflow: 'hidden',
+    marginLeft: 8,
+    borderRadius: 13,
+    borderWidth: 1.5,
+    borderColor: '#B8FFD1',
+    borderBottomWidth: 3,
+    borderBottomColor: '#167A43',
+    backgroundColor: '#1E9E52',
+    shadowColor: '#14653C',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.38,
     shadowRadius: 3,
     elevation: 4,
   },
-  rewardMilestoneIconClaimed: { backgroundColor: '#48B95C', borderColor: '#E9FFD3' },
-  rewardMilestoneEmoji: { fontSize: 18 },
-  rewardColorBombIcon: { width: 26, height: 26 },
-  rewardMilestoneCheck: {
-    position: 'absolute',
-    right: -5,
-    top: -5,
-    width: 17,
-    height: 17,
-    borderRadius: 9,
-    overflow: 'hidden',
-    textAlign: 'center',
-    color: '#FFFFFF',
-    backgroundColor: '#2D9B4A',
-    fontSize: 12,
-    fontWeight: '900',
+  rewardPlayIcon: {
+    width: 0,
+    height: 0,
+    borderTopWidth: 5,
+    borderBottomWidth: 5,
+    borderLeftWidth: 8,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderLeftColor: '#FFFFFF',
   },
-  rewardMilestoneLabel: {
-    marginTop: 2,
-    color: '#FFFBE9',
-    fontSize: 10,
-    fontWeight: '900',
-    textShadowColor: '#7A1E4D',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 2,
-  },
-  rewardList: { gap: 6, marginBottom: 8 },
-  rewardRow: {
-    minHeight: 34,
+  rewardAdStatus: {
+    minHeight: 18,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 9,
-    borderRadius: 13,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.75)',
-    backgroundColor: 'rgba(255,249,230,0.88)',
+    justifyContent: 'space-between',
+    marginTop: 1,
+    paddingHorizontal: 3,
   },
-  rewardRowIcon: { width: 30, alignItems: 'center' },
-  rewardRowEmoji: { fontSize: 19 },
-  rewardRowColorBomb: { width: 25, height: 25 },
-  rewardRowText: { flex: 1, color: '#733057', fontSize: 12, fontWeight: '900' },
-  rewardRowCheck: { color: '#258F43', fontSize: 20, fontWeight: '900' },
-  rewardToast: {
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    marginBottom: 8,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: '#D8FFBB',
-    backgroundColor: '#378E49',
+  rewardAdStatusSuccess: {
+    paddingHorizontal: 8,
+    borderRadius: 9,
+    backgroundColor: '#7C174E',
   },
-  rewardToastText: { color: '#FFFFFF', fontSize: 12, fontWeight: '900', textAlign: 'center' },
+  rewardAdStatusText: {
+    flex: 1,
+    color: '#FFEAF4',
+    fontSize: 10,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
   rewardAdError: {
     marginBottom: 9,
     color: '#7E2853',
@@ -8744,7 +9367,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: 'rgba(255,255,255,0.27)',
   },
-  rewardWatchIcon: { color: '#FFFFFF', fontSize: 17, fontWeight: '900' },
   rewardWatchText: {
     color: '#FFFFFF',
     fontSize: 14,
@@ -8753,8 +9375,9 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 0, height: 2 },
     textShadowRadius: 2,
   },
-  rewardRetryButton: { marginTop: 9, paddingHorizontal: 12, paddingVertical: 3 },
-  rewardRetryText: { color: '#7C2450', fontSize: 12, fontWeight: '900', textDecorationLine: 'underline' },
+  rewardItemWatchText: { fontSize: 11 },
+  rewardRetryButton: { paddingHorizontal: 5, paddingVertical: 2 },
+  rewardRetryText: { color: '#7C2450', fontSize: 10, fontWeight: '900', textDecorationLine: 'underline' },
   kitchenHeader: {
     width: '100%',
     backgroundColor: '#F493B8',
@@ -8897,70 +9520,76 @@ const styles = StyleSheet.create({
     textShadowRadius: 4,
   },
   centerHudBottom: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  targetPocket: {
+  targetBadgesRow: {
     flex: 1,
     minWidth: 0,
-    height: 66,
-    borderRadius: 20,
-    borderWidth: 3,
-    borderColor: '#FFF4D9',
-    backgroundColor: '#F9D8D4',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  targetTray: {
+    position: 'relative',
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
+    paddingHorizontal: 6,
+    borderRadius: 15,
+    borderWidth: 2,
+    borderColor: '#F6D4A0',
+    borderBottomWidth: 3,
+    borderBottomColor: '#D9A668',
     shadowColor: '#9E4A5E',
     shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.35,
+    shadowOpacity: 0.36,
     shadowRadius: 4,
     elevation: 7,
   },
-  pocketGloss: {
+  targetTrayGradient: {
+    borderRadius: 13,
+  },
+  targetTrayGloss: {
     position: 'absolute',
     top: 2,
-    left: 9,
-    right: 9,
-    height: 9,
-    borderRadius: 9,
+    left: 8,
+    right: 8,
+    height: 6,
+    borderRadius: 6,
     backgroundColor: 'rgba(255,255,255,0.72)',
   },
-  pocketLabel: {
-    position: 'absolute',
-    top: 5,
-    color: '#9E4B59',
-    fontSize: 8,
-    fontWeight: '900',
-    letterSpacing: 1,
-  },
-  targetHudImage: { width: 38, height: 38, marginTop: 11 },
-  targetCountBadge: {
-    position: 'absolute',
-    right: 2,
-    bottom: 1,
-    minWidth: 25,
-    height: 25,
-    borderRadius: 13,
-    borderWidth: 2,
-    borderColor: '#FFF4D4',
-    backgroundColor: '#E91F70',
+  targetTrayItems: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#8C1647',
-    shadowOpacity: 0.5,
-    shadowRadius: 2,
-    elevation: 4,
+    gap: 4,
+  },
+  targetTrayItem: {
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 1,
+  },
+  targetCountTextWrap: {
+    position: 'absolute',
+    right: -2,
+    bottom: -1,
+    minWidth: 18,
+    height: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   targetHudCount: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '900',
     textAlign: 'center',
-    textShadowColor: '#8F1648',
-    textShadowOffset: { width: 0, height: 1 },
+    textShadowColor: '#1B3B6F',
+    textShadowOffset: { width: 1, height: 1 },
     textShadowRadius: 2,
   },
-  targetCountOutline: {
+  targetHudCountOutline: {
     position: 'absolute',
-    color: '#8F1648',
+    color: '#1B3B6F',
+    textShadowColor: '#102447',
+    textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 1,
   },
   scoreMedallion: {
