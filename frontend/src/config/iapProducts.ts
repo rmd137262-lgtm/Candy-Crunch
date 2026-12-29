@@ -50,8 +50,8 @@ export const IAP_PRODUCTS: IapProduct[] = [
   {
     id: 'remove_ads_monthly_199',
     title: 'Remove Ads',
-    priceInr: 200,
-    priceLabel: '₹200 / month',
+    priceInr: 250,
+    priceLabel: '₹250 / month',
     coins: 0,
     boosters: {},
     subscriptionDays: 30,
