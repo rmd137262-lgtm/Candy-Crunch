@@ -85,6 +85,8 @@ const MAX_LIVES = 5;
 const LIFE_RECHARGE_MS = 30 * 60 * 1000;
 const CANDY_SHATTER_DURATION_MS = 520;
 const MAX_EXPLOSION_PARTICLES = 28;
+const COLOR_BOMB_BOLT_TRAVEL_MS = 350;
+const COLOR_BOMB_LIGHTNING_HOLD_MS = 950;
 let tileSize = Math.floor(
   Math.min(76, (SCREEN_WIDTH - 42) / 7, Math.max(34, (SCREEN_HEIGHT - 300) / 9)),
 );
@@ -261,14 +263,14 @@ const CandyTile = React.memo(
                   ? [
                       {
                         translateX: impactAnimation.interpolate({
-                          inputRange: [0, 0.78, 0.84, 0.9, 0.96, 1],
-                          outputRange: [0, 0, -6, 6, -4, 0],
+                          inputRange: [0, 0.25, 0.29, 0.33, 0.37, 0.41, 0.45, 0.49, 0.53, 0.57, 0.61, 0.65, 0.69, 0.73, 0.77, 0.81, 0.85, 0.89, 0.93, 0.97, 1],
+                          outputRange: [0, 0, -3, 3, -3, 3, -3, 3, -3, 3, -3, 3, -3, 3, -3, 3, -3, 3, -2, 2, 0],
                         }),
                       },
                       {
                         scale: impactAnimation.interpolate({
-                          inputRange: [0, 0.58, 0.74, 0.88, 1],
-                          outputRange: [1, 1, 1.08, 0.82, 0.42],
+                          inputRange: [0, 0.26, 0.92, 1],
+                          outputRange: [1, 1, 1, 0.42],
                         }),
                       },
                     ]
@@ -279,8 +281,8 @@ const CandyTile = React.memo(
                 ? (isSpinningBomb ? 0 : 0.25)
                 : impactAnimation
                   ? impactAnimation.interpolate({
-                      inputRange: [0, 0.58, 0.76, 1],
-                      outputRange: [1, 1, 0.82, 0],
+                      inputRange: [0, 0.26, 0.92, 1],
+                      outputRange: [1, 1, 1, 0],
                     })
                   : 1,
             },
@@ -292,24 +294,6 @@ const CandyTile = React.memo(
             isDragged || isSwapTarget || isSpinningBomb || isFlying,
             spinInterpolate,
           )}
-          {impactAnimation ? (
-            <Animated.View
-              pointerEvents="none"
-              style={{
-                position: 'absolute',
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-                borderRadius: tileSize / 2,
-                backgroundColor: '#FF8A28',
-                opacity: impactAnimation.interpolate({
-                  inputRange: [0, 0.78, 0.9, 1],
-                  outputRange: [0, 0, 0.72, 0.9],
-                }),
-              }}
-            />
-          ) : null}
         </Animated.View>
       ) : null}
     </View>
@@ -1195,6 +1179,7 @@ type ColorBombBolt = {
   startY: number;
   targetX: number;
   targetY: number;
+  progress: number;
   points: { x: number; y: number }[];
 };
 
@@ -1948,12 +1933,14 @@ export default function GameScreen() {
   const [supernovaCenter, setSupernovaCenter] = useState<{ x: number; y: number } | null>(null);
   const [showSupernova, setShowSupernova] = useState(false);
   const bombSpinAnim = useRef(new Animated.Value(0)).current;
+  const bombRingSpinAnim = useRef(new Animated.Value(0)).current;
   const bombLiftAnim = useRef(new Animated.Value(0)).current;
   const bombHaloAnim = useRef(new Animated.Value(0)).current;
   const bombBlastAnim = useRef(new Animated.Value(0)).current;
   const supernovaAnim = useRef(new Animated.Value(0)).current;
   const screenShakeAnim = useRef(new Animated.Value(0)).current;
   const bombSpinLoop = useRef<Animated.CompositeAnimation | null>(null);
+  const bombRingSpinLoop = useRef<Animated.CompositeAnimation | null>(null);
   const bombHaloLoop = useRef<Animated.CompositeAnimation | null>(null);
   const [matchedIndicesState, setMatchedIndicesState] = useState<number[]>([]);
   const [shatteringIndices, setShatteringIndices] = useState<number[]>([]);
@@ -2078,6 +2065,8 @@ export default function GameScreen() {
       });
       bombSpinLoop.current?.stop();
       bombSpinLoop.current = null;
+      bombRingSpinLoop.current?.stop();
+      bombRingSpinLoop.current = null;
       bombHaloLoop.current?.stop();
       bombHaloLoop.current = null;
       bombLiftAnim.stopAnimation();
@@ -2110,6 +2099,7 @@ export default function GameScreen() {
     if (colorBombLightningIntervalRef.current) {
       clearInterval(colorBombLightningIntervalRef.current);
     }
+    bombRingSpinLoop.current?.stop();
     targetFlightGeneration.current += 1;
     targetFlightTimeoutsRef.current.forEach((timeout) => clearTimeout(timeout));
     targetFlightTimeoutsRef.current.clear();
@@ -3673,6 +3663,8 @@ export default function GameScreen() {
     setShowSupernova(false);
     bombSpinLoop.current?.stop();
     bombSpinLoop.current = null;
+    bombRingSpinLoop.current?.stop();
+    bombRingSpinLoop.current = null;
     bombHaloLoop.current?.stop();
     bombHaloLoop.current = null;
     bombLiftAnim.stopAnimation();
@@ -4809,6 +4801,7 @@ export default function GameScreen() {
     supernovaAnim.setValue(0);
     screenShakeAnim.setValue(0);
     bombSpinAnim.setValue(0);
+    bombRingSpinAnim.setValue(0);
 
     bombSpinLoop.current?.stop();
     bombSpinLoop.current = Animated.loop(Animated.timing(bombSpinAnim, {
@@ -4818,6 +4811,14 @@ export default function GameScreen() {
       useNativeDriver: true,
     }));
     bombSpinLoop.current.start();
+    bombRingSpinLoop.current?.stop();
+    bombRingSpinLoop.current = Animated.loop(Animated.timing(bombRingSpinAnim, {
+      toValue: 1,
+      duration: 1100,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    }));
+    bombRingSpinLoop.current.start();
     bombHaloLoop.current = Animated.loop(
       Animated.sequence([
         Animated.timing(bombHaloAnim, {
@@ -4878,6 +4879,8 @@ export default function GameScreen() {
       screenShakeAnim.stopAnimation();
       bombSpinLoop.current?.stop();
       bombSpinLoop.current = null;
+      bombRingSpinLoop.current?.stop();
+      bombRingSpinLoop.current = null;
       bombHaloLoop.current?.stop();
       bombHaloLoop.current = null;
       setShowSupernova(false);
@@ -5032,6 +5035,7 @@ export default function GameScreen() {
               startY: hoverY,
               targetX,
               targetY,
+              progress: 0,
               points: createColorBombLightningPoints(hoverX, hoverY, targetX, targetY),
             });
             cracks.push({
@@ -5045,8 +5049,8 @@ export default function GameScreen() {
             impactAnimations.push(
               Animated.timing(progress, {
                 toValue: 1,
-                duration: 540,
-                easing: Easing.inOut(Easing.quad),
+                duration: COLOR_BOMB_BOLT_TRAVEL_MS + COLOR_BOMB_LIGHTNING_HOLD_MS,
+                easing: Easing.linear,
                 useNativeDriver: true,
               }),
             );
@@ -5054,20 +5058,28 @@ export default function GameScreen() {
 
           setColorBombBolts(bolts);
           setColorBombCracks(cracks);
+          const lightningStartedAt = Date.now();
+          let lastJitterAt = lightningStartedAt;
           colorBombLightningIntervalRef.current = setInterval(() => {
             if (generation !== targetFlightGeneration.current || blastResolved) return;
+            const now = Date.now();
+            const shouldJitter = now - lastJitterAt >= 55;
+            if (shouldJitter) lastJitterAt = now;
             setColorBombBolts((currentBolts) =>
               currentBolts.map((bolt) => ({
                 ...bolt,
-                points: createColorBombLightningPoints(
-                  bolt.startX,
-                  bolt.startY,
-                  bolt.targetX,
-                  bolt.targetY,
-                ),
+                progress: Math.min(1, (now - lightningStartedAt) / COLOR_BOMB_BOLT_TRAVEL_MS),
+                points: shouldJitter
+                  ? createColorBombLightningPoints(
+                      bolt.startX,
+                      bolt.startY,
+                      bolt.targetX,
+                      bolt.targetY,
+                    )
+                  : bolt.points,
               })),
             );
-          }, 55);
+          }, 16);
           Animated.parallel(impactAnimations).start(({ finished: impactsFinished }) => {
             if (colorBombLightningIntervalRef.current) {
               clearInterval(colorBombLightningIntervalRef.current);
@@ -8020,91 +8032,125 @@ export default function GameScreen() {
         pointerEvents="none"
         style={[StyleSheet.absoluteFill, { zIndex: 1050, elevation: 35 }]}
       >
-        {colorBombBolts.map((bolt) => (
-          <React.Fragment key={bolt.id}>
-            {bolt.points.slice(1).map((point, segmentIndex) => {
-              const previousPoint = bolt.points[segmentIndex];
-              const deltaX = point.x - previousPoint.x;
-              const deltaY = point.y - previousPoint.y;
-              const segmentLength = Math.hypot(deltaX, deltaY);
-              const segmentAngle = `${Math.atan2(deltaY, deltaX)}rad`;
-              const midpointX = (point.x + previousPoint.x) / 2;
-              const midpointY = (point.y + previousPoint.y) / 2;
-              const layers = [
-                { width: 13, color: bolt.color, opacity: 0.62, glow: 12 },
-                { width: 6, color: bolt.color, opacity: 1, glow: 8 },
-                { width: 2.4, color: '#FFFFFF', opacity: 1, glow: 5 },
-              ];
+        {colorBombBolts.map((bolt) => {
+          const pathLength = bolt.points.reduce((length, point, pointIndex) => {
+            if (pointIndex === 0) return length;
+            const previousPoint = bolt.points[pointIndex - 1];
+            return length + Math.hypot(
+              point.x - previousPoint.x,
+              point.y - previousPoint.y,
+            );
+          }, 0);
+          let traversedLength = 0;
+          const revealedLength = pathLength * bolt.progress;
 
-              return layers.map((layer, layerIndex) => (
-                <View
-                  key={`${bolt.id}-${segmentIndex}-${layerIndex}`}
-                  style={{
-                    position: 'absolute',
-                    left: midpointX - segmentLength / 2,
-                    top: midpointY - layer.width / 2,
-                    width: segmentLength + 2,
-                    height: layer.width,
-                    borderRadius: layer.width,
-                    backgroundColor: layer.color,
-                    opacity: layer.opacity,
-                    shadowColor: layer.color,
-                    shadowOpacity: 1,
-                    shadowRadius: layer.glow,
-                    elevation: layerIndex === 0 ? 14 : 8,
-                    transform: [{ rotate: segmentAngle }],
-                  }}
-                />
-              ));
-            })}
-          </React.Fragment>
-        ))}
+          return (
+            <React.Fragment key={bolt.id}>
+              {bolt.points.slice(1).map((point, segmentIndex) => {
+                const previousPoint = bolt.points[segmentIndex];
+                const fullDeltaX = point.x - previousPoint.x;
+                const fullDeltaY = point.y - previousPoint.y;
+                const fullSegmentLength = Math.hypot(fullDeltaX, fullDeltaY);
+                const visibleLength = Math.min(
+                  fullSegmentLength,
+                  Math.max(0, revealedLength - traversedLength),
+                );
+                traversedLength += fullSegmentLength;
+                if (visibleLength <= 0.5) return null;
+
+                const revealRatio = visibleLength / fullSegmentLength;
+                const deltaX = fullDeltaX * revealRatio;
+                const deltaY = fullDeltaY * revealRatio;
+                const segmentLength = visibleLength;
+                const segmentAngle = `${Math.atan2(deltaY, deltaX)}rad`;
+                const segmentEndX = previousPoint.x + deltaX;
+                const segmentEndY = previousPoint.y + deltaY;
+                const midpointX = (segmentEndX + previousPoint.x) / 2;
+                const midpointY = (segmentEndY + previousPoint.y) / 2;
+                const layers = [
+                  { width: 9, color: bolt.color, opacity: 0.28, glow: 7 },
+                  { width: 3.5, color: bolt.color, opacity: 0.78, glow: 4 },
+                  { width: 1.3, color: '#FFFFFF', opacity: 1, glow: 3 },
+                ];
+
+                return layers.map((layer, layerIndex) => (
+                  <View
+                    key={`${bolt.id}-${segmentIndex}-${layerIndex}`}
+                    style={{
+                      position: 'absolute',
+                      left: midpointX - segmentLength / 2,
+                      top: midpointY - layer.width / 2,
+                      width: segmentLength + 2,
+                      height: layer.width,
+                      borderRadius: layer.width,
+                      backgroundColor: layer.color,
+                      opacity: layer.opacity,
+                      shadowColor: layer.color,
+                      shadowOpacity: 1,
+                      shadowRadius: layer.glow,
+                      elevation: layerIndex === 0 ? 14 : 8,
+                      transform: [{ rotate: segmentAngle }],
+                    }}
+                  />
+                ));
+              })}
+            </React.Fragment>
+          );
+        })}
       </View>
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         {colorBombCracks.map((crack) => {
           const opacity = crack.progress.interpolate({
-            inputRange: [0, 0.08, 0.72, 1],
-            outputRange: [0, 1, 0.95, 0],
+            inputRange: [0, 0.26, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.96, 1],
+            outputRange: [0, 0, 0.3, 0.16, 0.32, 0.16, 0.3, 0.16, 0.3, 0.18, 0],
+          });
+          const coreOpacity = crack.progress.interpolate({
+            inputRange: [0, 0.26, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.96, 1],
+            outputRange: [0, 0, 0.9, 0.5, 0.95, 0.5, 0.9, 0.5, 0.9, 0.45, 0],
           });
           const scale = crack.progress.interpolate({
-            inputRange: [0, 0.08, 0.62, 1],
-            outputRange: [0.2, 1.15, 1.35, 0.15],
+            inputRange: [0, 0.28, 0.36, 0.9, 1],
+            outputRange: [0.3, 0.7, 1, 1.15, 0.2],
           });
+          const flareSize = Math.max(12, tileSize * 0.22);
+          const coreSize = Math.max(3, tileSize * 0.055);
           return (
             <React.Fragment key={crack.id}>
               <Animated.View
                 style={{
                   position: 'absolute',
-                  left: crack.x - tileSize * 0.42,
-                  top: crack.y - tileSize * 0.42,
-                  width: tileSize * 0.84,
-                  height: tileSize * 0.84,
+                  left: crack.x - flareSize / 2,
+                  top: crack.y - flareSize / 2,
+                  width: flareSize,
+                  height: flareSize,
                   zIndex: 1100,
                   opacity,
-                  borderRadius: tileSize,
+                  borderRadius: flareSize,
                   backgroundColor: crack.color,
+                  borderColor: crack.color,
+                  borderWidth: 1,
                   shadowColor: crack.color,
                   shadowOpacity: 1,
-                  shadowRadius: 20,
-                  elevation: 24,
+                  shadowRadius: 8,
+                  elevation: 10,
                   transform: [{ scale }],
                 }}
               />
               <Animated.View
                 style={{
                   position: 'absolute',
-                  left: crack.x - tileSize * 0.14,
-                  top: crack.y - tileSize * 0.14,
-                  width: tileSize * 0.28,
-                  height: tileSize * 0.28,
+                  left: crack.x - coreSize / 2,
+                  top: crack.y - coreSize / 2,
+                  width: coreSize,
+                  height: coreSize,
                   zIndex: 1101,
-                  opacity,
-                  borderRadius: tileSize,
+                  opacity: coreOpacity,
+                  borderRadius: coreSize,
                   backgroundColor: '#FFFFFF',
                   shadowColor: '#FFFFFF',
                   shadowOpacity: 1,
-                  shadowRadius: 9,
-                  elevation: 26,
+                  shadowRadius: 5,
+                  elevation: 12,
                   transform: [{ scale }],
                 }}
               />
@@ -8113,132 +8159,167 @@ export default function GameScreen() {
         })}
       </View>
       {bombOverlayPosition ? (
-        <Animated.View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            left: bombOverlayPosition.x,
-            top: bombOverlayPosition.y,
-            width: tileSize,
-            height: tileSize,
-            zIndex: 1300,
-            elevation: 50,
-            opacity: bombBlastAnim.interpolate({
-              inputRange: [0, 0.15, 1],
-              outputRange: [1, 0, 0],
-            }),
-            transform: [
-              {
-                translateX: bombLiftAnim.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [0, bombOverlayPosition.liftX],
-                }),
-              },
-              {
-                translateY: bombLiftAnim.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [0, bombOverlayPosition.liftY],
-                }),
-              },
-              {
-                scale: Animated.multiply(
-                  bombLiftAnim.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [1, 1.45],
-                  }),
-                  bombBlastAnim.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [1, 1.16],
-                  }),
-                ),
-              },
-              {
-                rotate: bombSpinAnim.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: ['0deg', '360deg'],
-                }),
-              },
-            ],
-          }}
-        >
+        <React.Fragment>
           <Animated.View
+            pointerEvents="none"
             style={{
               position: 'absolute',
-              left: -tileSize * 0.38,
-              top: -tileSize * 0.38,
-              width: tileSize * 1.76,
-              height: tileSize * 1.76,
+              left: bombOverlayPosition.x - tileSize * 0.45,
+              top: bombOverlayPosition.y - tileSize * 0.45,
+              width: tileSize * 1.9,
+              height: tileSize * 1.9,
+              zIndex: 1299,
+              elevation: 49,
+              opacity: bombBlastAnim.interpolate({
+                inputRange: [0, 0.15, 1],
+                outputRange: [1, 0, 0],
+              }),
               borderRadius: tileSize,
-              backgroundColor: 'rgba(255, 232, 153, 0.48)',
-              borderWidth: 3,
-              borderColor: '#FFFDF1',
-              shadowColor: '#FFD700',
+              borderWidth: 2,
+              borderColor: '#9EFFFF',
+              borderStyle: 'dashed',
+              shadowColor: '#00E5FF',
               shadowOpacity: 1,
-              shadowRadius: 24,
-              elevation: 24,
-              opacity: bombHaloAnim.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0.65, 1],
+              shadowRadius: 13,
+              transform: [
+                {
+                  translateX: bombLiftAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0, bombOverlayPosition.liftX],
+                  }),
+                },
+                {
+                  translateY: bombLiftAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0, bombOverlayPosition.liftY],
+                  }),
+                },
+                {
+                  scale: Animated.multiply(
+                    bombLiftAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1, 1.45],
+                    }),
+                    bombBlastAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1, 1.16],
+                    }),
+                  ),
+                },
+                {
+                  rotate: bombRingSpinAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: ['0deg', '360deg'],
+                  }),
+                },
+              ],
+            }}
+          />
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: bombOverlayPosition.x,
+              top: bombOverlayPosition.y,
+              width: tileSize,
+              height: tileSize,
+              zIndex: 1300,
+              elevation: 50,
+              opacity: bombBlastAnim.interpolate({
+                inputRange: [0, 0.15, 1],
+                outputRange: [1, 0, 0],
               }),
               transform: [
                 {
-                  scale: bombHaloAnim.interpolate({
+                  translateX: bombLiftAnim.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [0.88, 1.2],
+                    outputRange: [0, bombOverlayPosition.liftX],
                   }),
                 },
-              ],
-            }}
-          />
-          <Animated.View
-            style={{
-              position: 'absolute',
-              left: -tileSize * 0.23,
-              top: -tileSize * 0.23,
-              width: tileSize * 1.46,
-              height: tileSize * 1.46,
-              borderRadius: tileSize,
-              borderWidth: 2,
-              borderColor: '#FFA500',
-              borderStyle: 'dashed',
-              opacity: 0.95,
-              transform: [
+                {
+                  translateY: bombLiftAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0, bombOverlayPosition.liftY],
+                  }),
+                },
+                {
+                  scale: Animated.multiply(
+                    bombLiftAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1, 1.45],
+                    }),
+                    bombBlastAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1, 1.16],
+                    }),
+                  ),
+                },
                 {
                   rotate: bombSpinAnim.interpolate({
                     inputRange: [0, 1],
-                    outputRange: ['360deg', '0deg'],
+                    outputRange: ['0deg', '360deg'],
                   }),
                 },
               ],
             }}
-          />
-          {Array.from({ length: 8 }, (_, index) => {
-            const angle = (Math.PI * 2 * index) / 8;
-            return (
-              <View
-                key={`bomb-ember-${index}`}
-                style={{
-                  position: 'absolute',
-                  left: tileSize / 2 + Math.cos(angle) * tileSize * 0.48 - 3,
-                  top: tileSize / 2 + Math.sin(angle) * tileSize * 0.48 - 3,
-                  width: 6,
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: index % 2 === 0 ? '#FF4500' : '#FFA500',
-                  shadowColor: '#FFD700',
-                  shadowOpacity: 1,
-                  shadowRadius: 8,
-                  elevation: 15,
-                }}
-              />
-            );
-          })}
-          <Image
-            source={CANDY_ASSETS.bomb}
-            style={{ width: tileSize, height: tileSize }}
-            resizeMode="stretch"
-          />
-        </Animated.View>
+          >
+            <Animated.View
+              style={{
+                position: 'absolute',
+                left: -tileSize * 0.38,
+                top: -tileSize * 0.38,
+                width: tileSize * 1.76,
+                height: tileSize * 1.76,
+                borderRadius: tileSize,
+                backgroundColor: 'rgba(255, 232, 153, 0.48)',
+                borderWidth: 3,
+                borderColor: '#FFFDF1',
+                shadowColor: '#FFD700',
+                shadowOpacity: 1,
+                shadowRadius: 24,
+                elevation: 24,
+                opacity: bombHaloAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.65, 1],
+                }),
+                transform: [
+                  {
+                    scale: bombHaloAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.88, 1.2],
+                    }),
+                  },
+                ],
+              }}
+            />
+            {Array.from({ length: 8 }, (_, index) => {
+              const angle = (Math.PI * 2 * index) / 8;
+              return (
+                <View
+                  key={`bomb-ember-${index}`}
+                  style={{
+                    position: 'absolute',
+                    left: tileSize / 2 + Math.cos(angle) * tileSize * 0.48 - 3,
+                    top: tileSize / 2 + Math.sin(angle) * tileSize * 0.48 - 3,
+                    width: 6,
+                    height: 6,
+                    borderRadius: 3,
+                    backgroundColor: index % 2 === 0 ? '#FF4500' : '#FFA500',
+                    shadowColor: '#FFD700',
+                    shadowOpacity: 1,
+                    shadowRadius: 8,
+                    elevation: 15,
+                  }}
+                />
+              );
+            })}
+            <Image
+              source={CANDY_ASSETS.bomb}
+              style={{ width: tileSize, height: tileSize }}
+              resizeMode="stretch"
+            />
+          </Animated.View>
+        </React.Fragment>
       ) : null}
       {showSupernova && supernovaCenter ? (
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, { zIndex: 1200, elevation: 40 }]}>
