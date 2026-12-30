@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   View,
   Text,
@@ -66,6 +65,13 @@ import {
   type IapProduct,
 } from '../src/config/iapProducts';
 import { usePurchase } from '../src/hooks/usePurchase';
+import {
+  readGameStorage,
+  repairBoardCells,
+  reportGameError,
+  setGameErrorContext,
+  writeGameStorage,
+} from '../src/utils/gameHealthMonitor';
 export { ErrorBoundary } from 'expo-router';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -1000,18 +1006,29 @@ const activeEffectSounds = new Map<Audio.Sound, number>();
 const playEffect = async (asset: any, volume = 1.0) => {
   const effectVolume = volume * soundEffectsVolumeState;
   if (effectVolume <= 0) return;
+  let sound: Audio.Sound | null = null;
   try {
-    const { sound } = await Audio.Sound.createAsync(asset, { volume: effectVolume });
-    activeEffectSounds.set(sound, volume);
-    await sound.playAsync();
-    sound.setOnPlaybackStatusUpdate((status) => {
+    const created = await Audio.Sound.createAsync(asset, { volume: effectVolume });
+    const effectSound = created.sound;
+    sound = effectSound;
+    activeEffectSounds.set(effectSound, volume);
+    await effectSound.playAsync();
+    effectSound.setOnPlaybackStatusUpdate((status) => {
       if (status.isLoaded && status.didJustFinish) {
-        activeEffectSounds.delete(sound);
-        sound.unloadAsync();
+        activeEffectSounds.delete(effectSound);
+        void effectSound.unloadAsync().catch((error: unknown) => {
+          reportGameError(error, { action: 'audio.unload-effect' });
+        });
       }
     });
-  } catch (e) {
-    console.log('Audio play error:', e);
+  } catch (error) {
+    if (sound) {
+      activeEffectSounds.delete(sound);
+      void sound.unloadAsync().catch((unloadError: unknown) => {
+        reportGameError(unloadError, { action: 'audio.unload-failed-effect' });
+      });
+    }
+    reportGameError(error, { action: 'audio.play-effect' });
   }
 };
 
@@ -1096,14 +1113,22 @@ const soundManager = {
   toggleMute: async () => {
     isMusicMutedState = !isMusicMutedState;
     if (bgmInstance) {
-      await bgmInstance.setIsMutedAsync(isMusicMutedState);
+      try {
+        await bgmInstance.setIsMutedAsync(isMusicMutedState);
+      } catch (error) {
+        reportGameError(error, { action: 'audio.toggle-mute' });
+      }
     }
     return isMusicMutedState;
   },
   setMusicMuted: async (muted: boolean) => {
     isMusicMutedState = muted;
     if (bgmInstance) {
-      await bgmInstance.setIsMutedAsync(muted);
+      try {
+        await bgmInstance.setIsMutedAsync(muted);
+      } catch (error) {
+        reportGameError(error, { action: 'audio.set-mute' });
+      }
     }
     return isMusicMutedState;
   },
@@ -1408,6 +1433,7 @@ type PlayerInventory = {
   coins: number;
   boosters: BoosterCounts;
   adsWatchedCount: number;
+  processedPurchaseTokens?: string[];
   rewardAdProgress?: RewardAdProgress;
   extraMoves?: number;
   adFreeUntil?: number;
@@ -1470,6 +1496,7 @@ const DEFAULT_PLAYER_INVENTORY: PlayerInventory = {
   coins: 150,
   boosters: { hand: 3, bomb: 2, hammer: 5, colorBomb: 0, stripedBrush: 0 },
   adsWatchedCount: 0,
+  processedPurchaseTokens: [],
   rewardAdProgress: { ...DEFAULT_REWARD_AD_PROGRESS },
   extraMoves: 0,
   adFreeUntil: 0,
@@ -1500,6 +1527,7 @@ const parsePlayerInventory = (serialized: string | null): PlayerInventory => {
     return {
       ...DEFAULT_PLAYER_INVENTORY,
       boosters: { ...DEFAULT_PLAYER_INVENTORY.boosters },
+      processedPurchaseTokens: [],
       rewardAdProgress: { ...DEFAULT_REWARD_AD_PROGRESS },
     };
   }
@@ -1522,6 +1550,11 @@ const parsePlayerInventory = (serialized: string | null): PlayerInventory => {
       ),
     },
     adsWatchedCount: storedCount(parsed.adsWatchedCount, 0, 11),
+    processedPurchaseTokens: Array.isArray(parsed.processedPurchaseTokens)
+      ? parsed.processedPurchaseTokens.filter(
+          (token): token is string => typeof token === 'string',
+        ).slice(-500)
+      : [],
     rewardAdProgress: {
       colorBomb: storedCount(storedRewardAdProgress.colorBomb, 0, 4),
       bomb: storedCount(storedRewardAdProgress.bomb, 0, 3),
@@ -1800,6 +1833,9 @@ export default function GameScreen() {
   useEffect(() => {
     if (screen !== 'home') initialHomeMapScrollPendingRef.current = true;
   }, [screen]);
+  useEffect(() => {
+    setGameErrorContext({ screen, level: currentLevel, action: 'gameplay' });
+  }, [currentLevel, screen]);
   const lvlCfg = useMemo(() => generateRuntimeLevel(currentLevel).config, [currentLevel]);
   const [activeModal, setActiveModal] = useState<string | null>(null);
   const activeModalRef = useRef(activeModal);
@@ -1972,6 +2008,7 @@ export default function GameScreen() {
   const comboTextAnim = useRef(new Animated.Value(0)).current;
   const boosterCountsRef = useRef<BoosterCounts>(DEFAULT_PLAYER_INVENTORY.boosters);
   const coinsRef = useRef(DEFAULT_PLAYER_INVENTORY.coins);
+  const processedPurchaseTokensRef = useRef<string[]>([]);
   const extraMovesRef = useRef(DEFAULT_PLAYER_INVENTORY.extraMoves ?? 0);
   const adFreeUntilRef = useRef(DEFAULT_PLAYER_INVENTORY.adFreeUntil ?? 0);
   const adsWatchedCountRef = useRef(DEFAULT_PLAYER_INVENTORY.adsWatchedCount);
@@ -1982,6 +2019,14 @@ export default function GameScreen() {
   const lossLifeChargedRef = useRef(false);
   const rewardedAdPurposeRef = useRef<RewardedAdPurpose>('free-reward');
   const inventoryWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const inventoryReadyRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
+  if (inventoryReadyRef.current === null) {
+    let resolveInventoryReady = () => {};
+    const promise = new Promise<void>((resolve) => {
+      resolveInventoryReady = resolve;
+    });
+    inventoryReadyRef.current = { promise, resolve: resolveInventoryReady };
+  }
   const extraMovesPurchasePendingRef = useRef(false);
   const rewardedAdRef = useRef<RewardedAdHandle | null>(null);
   const interstitialAdRef = useRef<InterstitialAdHandle | null>(null);
@@ -2027,6 +2072,7 @@ export default function GameScreen() {
   const targetFlightGeneration = useRef(0);
   const specialResolutionGenerationRef = useRef(0);
   const boardAnimationFailsafeRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const repairInterruptedBoardRef = useRef<() => void>(() => {});
   const colorBombResolutionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const colorBombLightningIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const gameRootRef = useRef<View>(null);
@@ -2087,6 +2133,7 @@ export default function GameScreen() {
       setSupernovaCenter(null);
       setShowSupernova(false);
       touchStartRef.current = null;
+      repairInterruptedBoard();
       isAnimatingRef.current = false;
       boardAnimationFailsafeRef.current = null;
     }, 12000);
@@ -2116,16 +2163,18 @@ export default function GameScreen() {
   };
   const persistPlayerInventory = useCallback((inventory: PlayerInventory) => {
     const write = inventoryWriteQueueRef.current.then(() =>
-      AsyncStorage.setItem(PLAYER_INVENTORY_STORAGE_KEY, JSON.stringify(inventory)),
+      writeGameStorage(PLAYER_INVENTORY_STORAGE_KEY, JSON.stringify(inventory)),
     );
     inventoryWriteQueueRef.current = write.catch((error) => {
-      console.error('Failed to persist player inventory:', error);
+      reportGameError(error, { action: 'storage.persist-player-inventory' });
     });
     return write;
   }, []);
   const updatePlayerInventory = useCallback((inventory: PlayerInventory) => {
     const updatedInventory: PlayerInventory = {
       ...inventory,
+      processedPurchaseTokens:
+        inventory.processedPurchaseTokens ?? processedPurchaseTokensRef.current,
       rewardAdProgress: inventory.rewardAdProgress ?? rewardAdProgressRef.current,
       extraMoves: inventory.extraMoves ?? extraMovesRef.current,
       adFreeUntil: inventory.adFreeUntil ?? adFreeUntilRef.current,
@@ -2135,6 +2184,8 @@ export default function GameScreen() {
     extraMovesRef.current = updatedInventory.extraMoves ?? 0;
     adFreeUntilRef.current = updatedInventory.adFreeUntil ?? 0;
     adsWatchedCountRef.current = updatedInventory.adsWatchedCount;
+    processedPurchaseTokensRef.current =
+      updatedInventory.processedPurchaseTokens ?? [];
     rewardAdProgressRef.current = updatedInventory.rewardAdProgress ?? {
       ...DEFAULT_REWARD_AD_PROGRESS,
     };
@@ -2278,7 +2329,23 @@ export default function GameScreen() {
     }, UNITY_AD_RETRY_DELAY_MS);
   }, []);
 
-  const grantPurchasedProduct = useCallback(async (product: IapProduct) => {
+  const grantPurchasedProduct = useCallback(async (
+    product: IapProduct,
+    purchaseToken: string,
+  ) => {
+    await inventoryReadyRef.current?.promise;
+    if (processedPurchaseTokensRef.current.includes(purchaseToken)) {
+      await persistPlayerInventory({
+        coins: coinsRef.current,
+        boosters: boosterCountsRef.current,
+        adsWatchedCount: adsWatchedCountRef.current,
+        processedPurchaseTokens: processedPurchaseTokensRef.current,
+        rewardAdProgress: rewardAdProgressRef.current,
+        extraMoves: extraMovesRef.current,
+        adFreeUntil: adFreeUntilRef.current,
+      });
+      return;
+    }
     const boosters = { ...boosterCountsRef.current };
     Object.entries(product.boosters).forEach(([key, amount]) => {
       const booster = key as BoosterType;
@@ -2291,17 +2358,21 @@ export default function GameScreen() {
       coins: coinsRef.current + product.coins,
       boosters,
       adsWatchedCount: adsWatchedCountRef.current,
+      processedPurchaseTokens: [
+        ...processedPurchaseTokensRef.current,
+        purchaseToken,
+      ].slice(-500),
       extraMoves: extraMovesRef.current + (product.extraMoves ?? 0),
       adFreeUntil: subscriptionUntil,
     });
     if (product.subscriptionDays) {
       setShowRemoveAdsNudge(false);
       setForcedInterstitialCount(0);
-      void AsyncStorage.setItem(FORCED_INTERSTITIALS_STORAGE_KEY, '0').catch((error) => {
+      void writeGameStorage(FORCED_INTERSTITIALS_STORAGE_KEY, '0').catch((error) => {
         console.error('Failed to reset forced interstitial count after ad-free purchase:', error);
       });
     }
-  }, [updatePlayerInventory]);
+  }, [persistPlayerInventory, updatePlayerInventory]);
   const purchaseFlow = usePurchase(grantPurchasedProduct);
 
   const persistLives = useCallback((value: PlayerLives) => {
@@ -2310,7 +2381,7 @@ export default function GameScreen() {
     setLifeCountdown(
       value.nextLifeAt === null ? 0 : Math.max(0, Math.ceil((value.nextLifeAt - Date.now()) / 1000)),
     );
-    AsyncStorage.setItem(PLAYER_LIVES_STORAGE_KEY, JSON.stringify(value)).catch((error) => {
+    writeGameStorage(PLAYER_LIVES_STORAGE_KEY, JSON.stringify(value)).catch((error) => {
       console.error('Failed to persist player lives:', error);
     });
   }, []);
@@ -2582,7 +2653,7 @@ export default function GameScreen() {
   const recordForcedInterstitial = () => {
     const nextCount = forcedInterstitialCount + 1;
     setForcedInterstitialCount(nextCount);
-    void AsyncStorage.setItem(FORCED_INTERSTITIALS_STORAGE_KEY, String(nextCount)).catch((error) => {
+    void writeGameStorage(FORCED_INTERSTITIALS_STORAGE_KEY, String(nextCount)).catch((error) => {
       console.error('Failed to persist forced interstitial count:', error);
     });
     if (nextCount >= 3) setShowRemoveAdsNudge(true);
@@ -2839,11 +2910,12 @@ export default function GameScreen() {
     const restorePlayerInventory = async () => {
       try {
         const inventory = parsePlayerInventory(
-          await AsyncStorage.getItem(PLAYER_INVENTORY_STORAGE_KEY),
+          await readGameStorage(PLAYER_INVENTORY_STORAGE_KEY),
         );
         if (cancelled) return;
         boosterCountsRef.current = inventory.boosters;
         coinsRef.current = inventory.coins;
+        processedPurchaseTokensRef.current = inventory.processedPurchaseTokens ?? [];
         extraMovesRef.current = inventory.extraMoves ?? 0;
         adFreeUntilRef.current = inventory.adFreeUntil ?? 0;
         adsWatchedCountRef.current = inventory.adsWatchedCount;
@@ -2859,6 +2931,7 @@ export default function GameScreen() {
         console.error('Failed to restore player inventory:', error);
       } finally {
         if (!cancelled) setInventoryLoaded(true);
+        inventoryReadyRef.current?.resolve();
       }
     };
 
@@ -2870,7 +2943,7 @@ export default function GameScreen() {
 
   useEffect(() => {
     let cancelled = false;
-    AsyncStorage.getItem(FORCED_INTERSTITIALS_STORAGE_KEY)
+    readGameStorage(FORCED_INTERSTITIALS_STORAGE_KEY)
       .then((stored) => {
         const count = stored === null ? 0 : Number(stored);
         if (cancelled || !Number.isSafeInteger(count) || count < 0) return;
@@ -2889,7 +2962,7 @@ export default function GameScreen() {
     let cancelled = false;
     const restoreLives = async () => {
       try {
-        const serialized = await AsyncStorage.getItem(PLAYER_LIVES_STORAGE_KEY);
+        const serialized = await readGameStorage(PLAYER_LIVES_STORAGE_KEY);
         let restored: PlayerLives = { count: MAX_LIVES, nextLifeAt: null };
         if (serialized) {
           const parsed: unknown = JSON.parse(serialized);
@@ -2911,7 +2984,7 @@ export default function GameScreen() {
             : Math.max(0, Math.ceil((restored.nextLifeAt - Date.now()) / 1000)),
         );
         if (serialized && restored.nextLifeAt !== JSON.parse(serialized).nextLifeAt) {
-          await AsyncStorage.setItem(PLAYER_LIVES_STORAGE_KEY, JSON.stringify(restored));
+          await writeGameStorage(PLAYER_LIVES_STORAGE_KEY, JSON.stringify(restored));
         }
       } catch (error) {
         console.error('Failed to restore player lives:', error);
@@ -3173,7 +3246,7 @@ export default function GameScreen() {
     let cancelled = false;
     const restoreLevelProgress = async () => {
       try {
-        const savedLevel = await AsyncStorage.getItem(HIGHEST_UNLOCKED_LEVEL_KEY);
+        const savedLevel = await readGameStorage(HIGHEST_UNLOCKED_LEVEL_KEY);
         const parsedLevel = savedLevel === null ? 1 : Number(savedLevel);
         const restoredLevel = Number.isInteger(parsedLevel)
           ? Math.max(1, parsedLevel)
@@ -3202,7 +3275,7 @@ export default function GameScreen() {
     if (nextUnlockedLevel === highestUnlockedLevel) return;
 
     setHighestUnlockedLevel(nextUnlockedLevel);
-    void AsyncStorage.setItem(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextUnlockedLevel)).catch((error) => {
+    void writeGameStorage(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextUnlockedLevel)).catch((error) => {
       console.error('Failed to save unlocked level progress:', error);
     });
   }, [currentLevel, highestUnlockedLevel, result]);
@@ -3574,7 +3647,7 @@ export default function GameScreen() {
 
     if (nextLvl > highestUnlockedLevel) {
       setHighestUnlockedLevel(nextLvl);
-      void AsyncStorage.setItem(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextLvl)).catch((error) => {
+      void writeGameStorage(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextLvl)).catch((error) => {
         console.error('Failed to save unlocked level progress:', error);
       });
     }
@@ -3963,6 +4036,109 @@ export default function GameScreen() {
     }
     throw new Error('Unable to shuffle the board into a playable state with two available moves.');
   };
+
+  const repairInterruptedBoard = (repairMatches = true) => {
+    const expectedLength = ROWS * COLS;
+    if (
+      boardMaskRef.current.length !== expectedLength ||
+      boardMaskRef.current.some((cell) => cell !== 0 && cell !== 1)
+    ) {
+      reportGameError(
+        new Error('Board mask length did not match the active level dimensions.'),
+        { action: 'board.recovery', screen: 'game', level: currentLevel },
+      );
+      boardMaskRef.current = Array(expectedLength).fill(1);
+      setBoardMask(boardMaskRef.current);
+    }
+
+    const health = repairBoardCells({
+      board: boardRef.current,
+      mask: boardMaskRef.current,
+      expectedLength,
+      isValidCell: (cell) => {
+        if (typeof cell !== 'string') return false;
+        const color = getCandyColor(cell);
+        return cell === 'bomb' || (color !== null && BASE_CANDIES.includes(color));
+      },
+      createCell: (_index, isPlayable) => {
+        if (!isPlayable) return '';
+        const pool = candyPoolRef.current.length > 0 ? candyPoolRef.current : BASE_CANDIES;
+        return pool[Math.floor(Math.random() * pool.length)] ?? BASE_CANDIES[0];
+      },
+    });
+    let repairedBoard = health.board;
+    let didRepair = health.repaired;
+    const blocked = new Set(crateRef.current);
+    const staleMatches = repairMatches
+      ? getIndicesMatchesWithSpecials(repairedBoard, crateRef.current).matched
+      : [];
+
+    if (staleMatches.length > 0) {
+      repairedBoard = [...repairedBoard];
+      for (let index = 0; index < expectedLength; index += 1) {
+        if (boardMaskRef.current[index] !== 1 || blocked.has(index)) continue;
+        const row = Math.floor(index / COLS);
+        const col = index % COLS;
+        const samePlayableColor = (candidateIndex: number, color: string) =>
+          boardMaskRef.current[candidateIndex] === 1 &&
+          !blocked.has(candidateIndex) &&
+          getCandyColor(repairedBoard[candidateIndex] ?? '') === color;
+        const candidates = [...BASE_CANDIES];
+        const offset = Math.floor(Math.random() * candidates.length);
+        candidates.push(...candidates.splice(0, offset));
+        const replacement = candidates.find((color) => {
+          const horizontalMatch =
+            col >= 2 &&
+            samePlayableColor(index - 1, color) &&
+            samePlayableColor(index - 2, color);
+          const verticalMatch =
+            row >= 2 &&
+            samePlayableColor(index - COLS, color) &&
+            samePlayableColor(index - COLS * 2, color);
+          const squareMatch =
+            row >= 1 &&
+            col >= 1 &&
+            samePlayableColor(index - 1, color) &&
+            samePlayableColor(index - COLS, color) &&
+            samePlayableColor(index - COLS - 1, color);
+          return !horizontalMatch && !verticalMatch && !squareMatch;
+        });
+        if (replacement && repairedBoard[index] !== replacement) {
+          repairedBoard[index] = replacement;
+          didRepair = true;
+        }
+      }
+    }
+
+    const previousBoard = boardRef.current;
+    const nextCandyIds = Array.from({ length: expectedLength }, (_, index) => {
+      const currentId = candyIdsRef.current[index];
+      if (!repairedBoard[index]) return '';
+      return currentId && previousBoard[index] === repairedBoard[index]
+        ? currentId
+        : createCandyId();
+    });
+    if (candyIdsRef.current.length !== expectedLength) didRepair = true;
+
+    if (didRepair) {
+      boardRef.current = repairedBoard;
+      candyIdsRef.current = nextCandyIds;
+      setBoard(repairedBoard);
+      reportGameError(
+        new Error('Recovered invalid board cells or an interrupted match resolution.'),
+        { action: 'board.auto-recovery', screen: 'game', level: currentLevel },
+      );
+    }
+  };
+
+  useEffect(() => {
+    repairInterruptedBoardRef.current = () => repairInterruptedBoard();
+  });
+
+  useEffect(() => {
+    if (screen !== 'game' || board.length === 0 || isAnimatingRef.current) return;
+    repairInterruptedBoardRef.current();
+  }, [board, currentLevel, screen]);
 
     const applyGravityAndFillNow = (
   currentBoard: string[],
@@ -5553,7 +5729,7 @@ export default function GameScreen() {
       const nextLvl = Math.max(highestUnlockedLevel, currentLevel + 1);
       setCurrentLevel(nextLvl);
       setHighestUnlockedLevel(nextLvl);
-      void AsyncStorage.setItem(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextLvl)).catch((error) => {
+      void writeGameStorage(HIGHEST_UNLOCKED_LEVEL_KEY, String(nextLvl)).catch((error) => {
         console.error('Failed to save unlocked level progress:', error);
       });
     }
@@ -5953,7 +6129,7 @@ export default function GameScreen() {
             onPress={() => {
               setShowRemoveAdsNudge(false);
               setForcedInterstitialCount(0);
-              void AsyncStorage.setItem(FORCED_INTERSTITIALS_STORAGE_KEY, '0').catch((error) => {
+              void writeGameStorage(FORCED_INTERSTITIALS_STORAGE_KEY, '0').catch((error) => {
                 console.error('Failed to reset forced interstitial prompt count:', error);
               });
               setActiveModal('shop');
@@ -5970,7 +6146,7 @@ export default function GameScreen() {
                 event.stopPropagation();
                 setShowRemoveAdsNudge(false);
                 setForcedInterstitialCount(0);
-                void AsyncStorage.setItem(FORCED_INTERSTITIALS_STORAGE_KEY, '0').catch((error) => {
+                void writeGameStorage(FORCED_INTERSTITIALS_STORAGE_KEY, '0').catch((error) => {
                   console.error('Failed to dismiss forced interstitial prompt:', error);
                 });
               }}

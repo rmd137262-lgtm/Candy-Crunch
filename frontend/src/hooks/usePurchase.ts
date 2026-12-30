@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   endConnection,
   fetchProducts,
@@ -14,6 +13,7 @@ import {
   type SubscriptionOffer,
 } from 'react-native-iap';
 import { IAP_PRODUCTS, type IapProduct } from '../config/iapProducts';
+import { readGameStorage, reportGameError, writeGameStorage } from '../utils/gameHealthMonitor';
 
 export type PurchaseToast = {
   kind: 'success' | 'cancelled' | 'error';
@@ -23,8 +23,12 @@ export type PurchaseToast = {
 const PAYMENT_UNAVAILABLE =
   'Real payments are only available on the official Android Google Play release.';
 const PROCESSED_PURCHASES_KEY = 'shop.processedGooglePlayPurchases.v1';
+const isPlayPurchaseAcknowledged = (purchase: Purchase) =>
+  'isAcknowledgedAndroid' in purchase && purchase.isAcknowledgedAndroid === true;
 
-export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
+export function usePurchase(
+  onGrant: (product: IapProduct, purchaseToken: string) => Promise<void>,
+) {
   const [activeProductId, setActiveProductId] = useState<string | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
   const [toast, setToast] = useState<PurchaseToast | null>(null);
@@ -54,33 +58,38 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
       const product = IAP_PRODUCTS.find((entry) => entry.id === purchase.productId);
       if (!product) return;
 
-      // Consumables restore from Play history but should not be re-granted.
-      if (fromRestore && product.kind === 'consumable') return;
-
       const receiptKey = purchase.purchaseToken;
       if (processingPurchaseTokensRef.current.has(receiptKey)) return;
       processingPurchaseTokensRef.current.add(receiptKey);
       try {
-        const stored = await AsyncStorage.getItem(PROCESSED_PURCHASES_KEY);
-        const processed: string[] = stored ? JSON.parse(stored) : [];
+        const stored = await readGameStorage(PROCESSED_PURCHASES_KEY);
+        const parsed: unknown = stored ? JSON.parse(stored) : [];
+        const processed = Array.isArray(parsed)
+          ? parsed.filter((token): token is string => typeof token === 'string')
+          : [];
 
         if (!processed.includes(receiptKey)) {
-          await onGrantRef.current(product);
+          await onGrantRef.current(product, receiptKey);
           const next = [...processed, receiptKey].slice(-500);
-          await AsyncStorage.setItem(PROCESSED_PURCHASES_KEY, JSON.stringify(next));
+          await writeGameStorage(PROCESSED_PURCHASES_KEY, JSON.stringify(next));
         }
 
-        if (!fromRestore) {
+        if (
+          product.kind === 'consumable' ||
+          !isPlayPurchaseAcknowledged(purchase)
+        ) {
           await finishTransaction({
             purchase,
             isConsumable: product.kind === 'consumable',
           });
+        }
+        if (!fromRestore) {
           setToast({ kind: 'success', message: 'Purchase successful!' });
         }
         setActiveProductId(null);
       } catch (error) {
         if (!active) return;
-        console.error('Verified purchase could not be granted or finalized:', error);
+        reportGameError(error, { action: 'billing.process-purchase' });
         setToast({
           kind: 'error',
           message: 'Purchase verification could not be completed. Please restore purchases.',
@@ -137,7 +146,7 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
         }
       } catch (error) {
         if (!active) return;
-        console.error('Google Play Billing unavailable:', error);
+        reportGameError(error, { action: 'billing.initialize' });
         setPriceLoadError(true);
       }
     };
@@ -204,7 +213,7 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
       }
     } catch (error) {
       setActiveProductId(null);
-      console.error('Purchase request failed:', error);
+      reportGameError(error, { action: `billing.purchase:${product.id}` });
       setToast({ kind: 'error', message: PAYMENT_UNAVAILABLE });
     }
   }, []);
@@ -218,8 +227,13 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
     setToast(null);
     try {
       const purchases = await getAvailablePurchases();
-      const stored = await AsyncStorage.getItem(PROCESSED_PURCHASES_KEY);
-      const processed = new Set<string>(stored ? JSON.parse(stored) : []);
+      const stored = await readGameStorage(PROCESSED_PURCHASES_KEY);
+      const parsed: unknown = stored ? JSON.parse(stored) : [];
+      const processed = new Set(
+        Array.isArray(parsed)
+          ? parsed.filter((token): token is string => typeof token === 'string')
+          : [],
+      );
       let restored = false;
       for (const purchase of purchases) {
         const product = IAP_PRODUCTS.find((entry) => entry.id === purchase.productId);
@@ -232,19 +246,21 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
         ) continue;
 
         restored = true;
-        if (
-          processed.has(receiptKey) ||
-          processingPurchaseTokensRef.current.has(receiptKey)
-        ) continue;
+        if (processingPurchaseTokensRef.current.has(receiptKey)) continue;
 
         processingPurchaseTokensRef.current.add(receiptKey);
         try {
-          await onGrantRef.current(product);
-          processed.add(receiptKey);
-          await AsyncStorage.setItem(
-            PROCESSED_PURCHASES_KEY,
-            JSON.stringify([...processed].slice(-500)),
-          );
+          if (!processed.has(receiptKey)) {
+            await onGrantRef.current(product, receiptKey);
+            processed.add(receiptKey);
+            await writeGameStorage(
+              PROCESSED_PURCHASES_KEY,
+              JSON.stringify([...processed].slice(-500)),
+            );
+          }
+          if (!isPlayPurchaseAcknowledged(purchase)) {
+            await finishTransaction({ purchase, isConsumable: false });
+          }
         } finally {
           processingPurchaseTokensRef.current.delete(receiptKey);
         }
@@ -256,7 +272,7 @@ export function usePurchase(onGrant: (product: IapProduct) => Promise<void>) {
           : 'No active purchases to restore.',
       });
     } catch (error) {
-      console.error('Restore purchases failed:', error);
+      reportGameError(error, { action: 'billing.restore' });
       setToast({ kind: 'error', message: PAYMENT_UNAVAILABLE });
     } finally {
       setIsRestoring(false);

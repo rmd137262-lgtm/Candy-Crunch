@@ -37,6 +37,10 @@ The app also integrates Unity LevelPlay using `unity-levelplay-mediation` and it
 
 LevelPlay Ad Unit IDs are configured in `lib/levelplayAds.tsx`. The ad manager tries LevelPlay first, then the existing direct Unity Ads placement, then the existing AdMob placement for rewarded and interstitial ads. It permits only one fullscreen ad at a time. For banners, LevelPlay is attempted first and the existing Unity banner is shown after a LevelPlay load failure. Unity Ads and AdMob must also be enabled/configured as networks for the app in the LevelPlay dashboard; configure the Unity network there with Game ID `800554218`. The adapter dependency alone does not configure account credentials or bidding.
 
+## Google Play flexible updates
+
+Android production builds check for a Play Store update once at cold launch. Play Core's flexible flow lets the player continue using the game while the update downloads; a restart prompt appears when the download is ready. This native integration is unavailable in Expo Go and development builds, and update checks are limited to Google Play installs. Rebuild the Android app after changing native dependencies.
+
 ## Get a fresh project
 
 When you're ready, run:
