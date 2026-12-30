@@ -3,8 +3,8 @@
     "name": "Candy Crunch",
     "slug": "candy-crush-puzzle-game",
     "owner": "mdrashidmdrashid794s-team",
-    "version": "1.0.5",
-    "orientation": "portrait",
+    "version": "1.0.7",
+    "orientation": "default",
     "icon": "./assets/images/app_icon.png",
     "scheme": "frontend",
     "userInterfaceStyle": "automatic",
@@ -14,7 +14,7 @@
       "bundleIdentifier": "com.emergent.colortapperv.hbv3zs"
     },
     "android": {
-      "versionCode": 6,
+      "versionCode": 8,
       "permissions": [
         "INTERNET",
         "ACCESS_NETWORK_STATE",
@@ -91,3 +91,5 @@
     }
   }
 }
+
+    
