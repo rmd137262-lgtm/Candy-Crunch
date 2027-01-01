@@ -140,6 +140,7 @@ type CandyTileProps = {
   isSpinningBomb: boolean;
   impactAnimation: Animated.Value | null;
   dropAnimation: Animated.Value;
+  matchAnimation: Animated.Value;
   spinInterpolate: Animated.AnimatedInterpolation<string>;
   panResponder: ReturnType<typeof PanResponder.create>;
   interactionHandlers: React.MutableRefObject<TileInteractionHandlers>;
@@ -165,6 +166,7 @@ const CandyTile = React.memo(
     isSpinningBomb,
     impactAnimation,
     dropAnimation,
+    matchAnimation,
     spinInterpolate,
     panResponder,
     interactionHandlers,
@@ -273,10 +275,24 @@ const CandyTile = React.memo(
                       },
                     ]
                   : []),
-                ...(isMatched ? [{ scale: 1.28 }] : []),
+                ...(isMatched
+                  ? [
+                      {
+                        scale: matchAnimation.interpolate({
+                          inputRange: [0, 0.45, 1],
+                          outputRange: [1, 1.2, 0.2],
+                        }),
+                      },
+                    ]
+                  : []),
               ],
               opacity: isMatched
-                ? (isSpinningBomb ? 0 : 0.25)
+                ? (isSpinningBomb
+                    ? 0
+                    : matchAnimation.interpolate({
+                        inputRange: [0, 0.45, 1],
+                        outputRange: [1, 0.9, 0],
+                      }))
                 : impactAnimation
                   ? impactAnimation.interpolate({
                       inputRange: [0, 0.26, 0.92, 1],
@@ -321,6 +337,7 @@ const CandyTile = React.memo(
     previous.isSpinningBomb === next.isSpinningBomb &&
     previous.impactAnimation === next.impactAnimation &&
     previous.dropAnimation === next.dropAnimation &&
+    previous.matchAnimation === next.matchAnimation &&
     previous.spinInterpolate === next.spinInterpolate &&
     previous.panResponder === next.panResponder &&
     previous.interactionHandlers === next.interactionHandlers,
@@ -2002,6 +2019,7 @@ export default function GameScreen() {
   const candyIdsRef = useRef<string[]>([]);
   const nextCandyIdRef = useRef(0);
   const tileDropAnimsRef = useRef(new Map<string, Animated.Value>());
+  const tileMatchAnimsRef = useRef(new Map<string, Animated.Value>());
   const tileInteractionHandlersRef = useRef<TileInteractionHandlers>({
     handleBoardPointerUp: () => {},
   });
@@ -2176,6 +2194,14 @@ export default function GameScreen() {
     if (!animation) {
       animation = new Animated.Value(0);
       tileDropAnimsRef.current.set(candyId, animation);
+    }
+    return animation;
+  };
+  const getCandyMatchAnimation = (candyId: string) => {
+    let animation = tileMatchAnimsRef.current.get(candyId);
+    if (!animation) {
+      animation = new Animated.Value(0);
+      tileMatchAnimsRef.current.set(candyId, animation);
     }
     return animation;
   };
@@ -3588,15 +3614,14 @@ export default function GameScreen() {
             Animated.sequence([
               Animated.timing(pop, {
                 toValue: 1,
-                duration: 120,
+                duration: 65,
                 easing: Easing.out(Easing.back(1.25)),
                 useNativeDriver: true,
               }),
-              Animated.delay(120),
               Animated.timing(progress, {
                 toValue: 1,
-                duration: 400,
-                easing: Easing.inOut(Easing.cubic),
+                duration: 360,
+                easing: Easing.out(Easing.quad),
                 useNativeDriver: true,
               }),
             ]).start(() => completeTargetFlight(id, targetId, generation));
@@ -3855,6 +3880,7 @@ export default function GameScreen() {
     setCrateCells(startingCrates);
     candyIdsRef.current = playableStart.candyIds;
     tileDropAnimsRef.current.clear();
+    tileMatchAnimsRef.current.clear();
     boardRef.current = newBoard;
     setBoard(newBoard);
     setMoves(lvlCfg.moves);
@@ -4183,7 +4209,32 @@ export default function GameScreen() {
     addScore(matchedIndices.length * 60);
   }
 
-  Animated.delay(220).start(() => {
+  const matchAnimations: Animated.CompositeAnimation[] = [];
+  matchedIndices.forEach((index) => {
+    const candyId = candyIdsRef.current[index];
+    if (!candyId) return;
+    const matchAnimation = getCandyMatchAnimation(candyId);
+    matchAnimation.stopAnimation();
+    matchAnimation.setValue(0);
+    matchAnimations.push(
+      Animated.sequence([
+        Animated.timing(matchAnimation, {
+          toValue: 0.45,
+          duration: 65,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(matchAnimation, {
+          toValue: 1,
+          duration: 65,
+          easing: Easing.in(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+  });
+
+  const clearAndRefill = () => {
     if (!isAnimatingRef.current) return;
     setMatchedIndicesState([]);
     if (shatterMatchedCandies) setShatteringIndices([]);
@@ -4241,6 +4292,10 @@ export default function GameScreen() {
         remainingCrates.delete(index);
       }
     });
+    const updatedCrates = Array.from(remainingCrates);
+    crateRef.current = updatedCrates;
+    crateHitPointsRef.current = remainingCrateHitPoints;
+    setCrateCells(updatedCrates);
     if (crateHitIndices.size > 0) {
       triggerBoardBurst(Array.from(crateHitIndices), true);
       triggerFlyToTarget('crate', Array.from(crateHitIndices), TARGET_ASSETS.crate);
@@ -4388,11 +4443,6 @@ export default function GameScreen() {
       if (!hasEmptyNonCrateCells) break;
     }
 
-    const updatedCrates = Array.from(remainingCrates);
-    crateRef.current = updatedCrates;
-    crateHitPointsRef.current = remainingCrateHitPoints;
-    setCrateCells(updatedCrates);
-
     setMoves(remainingMoves);
     movesRef.current = remainingMoves;
 
@@ -4411,9 +4461,8 @@ export default function GameScreen() {
       anims.push(
         Animated.timing(dropAnimation, {
           toValue: 0,
-          duration: Math.min(240, 180 + Math.abs(fromRow - toRow) * 8),
-          delay: (index % COLS) * 12,
-          easing: Easing.in(Easing.quad),
+          duration: Math.min(180, 150 + Math.abs(fromRow - toRow) * 5),
+          easing: Easing.out(Easing.quad),
           useNativeDriver: true,
         }),
       );
@@ -4422,6 +4471,9 @@ export default function GameScreen() {
     candyIdsRef.current = newCandyIds;
     for (const [candyId] of tileDropAnimsRef.current) {
       if (!newCandyIds.includes(candyId)) tileDropAnimsRef.current.delete(candyId);
+    }
+    for (const [candyId] of tileMatchAnimsRef.current) {
+      if (!newCandyIds.includes(candyId)) tileMatchAnimsRef.current.delete(candyId);
     }
     boardRef.current = newBoard;
     setBoard(newBoard);
@@ -4468,7 +4520,13 @@ export default function GameScreen() {
       continueCascade();
     }
 
-  });
+  };
+
+  if (matchAnimations.length > 0) {
+    Animated.parallel(matchAnimations).start(clearAndRefill);
+  } else {
+    clearAndRefill();
+  }
 };
 
   const triggerSpecialShake = (heavy: boolean) => {
@@ -5326,16 +5384,18 @@ export default function GameScreen() {
 
     if (targetIndex === -1) return -1;
     const isSwappableCell = (index: number) =>
-      isPlayableIndex(index) && !crateRef.current.includes(index);
+      isPlayableIndex(index) &&
+      Boolean(boardRef.current[index]) &&
+      !crateRef.current.includes(index);
     if (!isSwappableCell(startIndex) || !isSwappableCell(targetIndex)) return -1;
 
     return targetIndex;
   };
-  const getSwipeThreshold = () => tileSize * 0.22;
+  const getSwipeThreshold = () => Math.max(10, Math.min(12, tileSize * 0.3));
   const getSwipeDirection = (dx: number, dy: number): 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' =>
     Math.abs(dx) > Math.abs(dy)
       ? dx > 0 ? 'RIGHT' : 'LEFT'
-      : dy > 0 ? 'DOWN' : 'UP';
+      : dy < 0 ? 'UP' : 'DOWN';
 
   const handleSwipeMove = (startIndex: number, direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => {
     const targetIndex = getSwapTarget(startIndex, direction);
@@ -5361,14 +5421,14 @@ export default function GameScreen() {
       Animated.parallel([
         Animated.timing(dragPosition, {
           toValue: { x: dx, y: dy },
-          duration: 180,
-          easing: Easing.out(Easing.cubic),
+          duration: 110,
+          easing: Easing.out(Easing.quad),
           useNativeDriver: true,
         }),
         Animated.timing(swapPosition, {
           toValue: { x: -dx, y: -dy },
-          duration: 180,
-          easing: Easing.out(Easing.cubic),
+          duration: 110,
+          easing: Easing.out(Easing.quad),
           useNativeDriver: true,
         }),
       ]).start(({ finished }) => {
@@ -5425,13 +5485,13 @@ export default function GameScreen() {
             Animated.parallel([
               Animated.timing(dragPosition, {
                 toValue: { x: 0, y: 0 },
-                duration: 180,
+                duration: 110,
                 easing: Easing.out(Easing.back(1.15)),
                 useNativeDriver: true,
               }),
               Animated.timing(swapPosition, {
                 toValue: { x: 0, y: 0 },
-                duration: 180,
+                duration: 110,
                 easing: Easing.out(Easing.back(1.15)),
                 useNativeDriver: true,
               }),
@@ -7624,6 +7684,7 @@ export default function GameScreen() {
                   isSpinningBomb={spinningBombIndex === index}
                   impactAnimation={impactAnimationsByIndex.get(index) ?? null}
                   dropAnimation={candyId ? getCandyDropAnimation(candyId) : ZERO_ANIMATION}
+                  matchAnimation={candyId ? getCandyMatchAnimation(candyId) : ZERO_ANIMATION}
                   spinInterpolate={spinInterpolate}
                   panResponder={tilePanRespondersRef.current[index]}
                   interactionHandlers={tileInteractionHandlersRef}
@@ -8375,6 +8436,10 @@ export default function GameScreen() {
             ],
           });
           const tokenY = Animated.subtract(linearY, arc);
+          const sparkOpacity = flight.progress.interpolate({
+            inputRange: [0, 0.12, 0.42, 0.76, 1],
+            outputRange: [0, 0.7, 0.22, 0.58, 0],
+          });
 
           return (
             <React.Fragment key={flight.id}>
@@ -8402,6 +8467,45 @@ export default function GameScreen() {
                   ],
                 }}
               />
+              {[0.12, 0.24, 0.36].map((trailOffset, sparkIndex) => (
+                <Animated.View
+                  key={`${flight.id}-spark-${sparkIndex}`}
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    width: Math.max(3, tokenSize * 0.1),
+                    height: Math.max(3, tokenSize * 0.1),
+                    borderRadius: tokenSize,
+                    backgroundColor: '#FFF8C6',
+                    opacity: sparkOpacity,
+                    shadowColor: '#FFE45B',
+                    shadowOpacity: 0.9,
+                    shadowRadius: 5,
+                    transform: [
+                      {
+                        translateX: Animated.subtract(
+                          tokenX,
+                          (flight.targetX - flight.startX) * trailOffset,
+                        ),
+                      },
+                      {
+                        translateY: Animated.subtract(
+                          tokenY,
+                          (flight.targetY - flight.startY) * trailOffset,
+                        ),
+                      },
+                      {
+                        scale: flight.progress.interpolate({
+                          inputRange: [0, 0.5, 1],
+                          outputRange: [0.35, 1, 0.25],
+                        }),
+                      },
+                    ],
+                  }}
+                />
+              ))}
               <Animated.Image
                 source={flight.source}
                 resizeMode="contain"
