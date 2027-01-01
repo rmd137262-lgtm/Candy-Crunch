@@ -14,7 +14,7 @@ import {
   ScrollView,
   Modal,
   StatusBar,
-  Dimensions,
+  useWindowDimensions,
   Platform,
   ImageBackground,
   Share,
@@ -74,7 +74,6 @@ import {
 } from '../src/utils/gameHealthMonitor';
 export { ErrorBoundary } from 'expo-router';
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const ZERO_ANIMATION = new Animated.Value(0);
 
 let ROWS = 9;
@@ -93,14 +92,10 @@ const CANDY_SHATTER_DURATION_MS = 520;
 const MAX_EXPLOSION_PARTICLES = 28;
 const COLOR_BOMB_BOLT_TRAVEL_MS = 350;
 const COLOR_BOMB_LIGHTNING_HOLD_MS = 950;
-let tileSize = Math.floor(
-  Math.min(76, (SCREEN_WIDTH - 42) / 7, Math.max(34, (SCREEN_HEIGHT - 300) / 9)),
-);
+let tileSize = 34;
 let boardWidth = tileSize * 7;
 let boardHeight = tileSize * 9;
 
-const MAP_W = SCREEN_WIDTH;
-const MAP_H = SCREEN_HEIGHT - 85;
 const MAP_SEAM_HEIGHT = 190;
 const ENABLE_MAP_POSITION_DEBUG = false;
 
@@ -123,7 +118,6 @@ const candyImageSize = (item: string) => ({
 });
 
 type TileInteractionHandlers = {
-  handlePointerDown: (event: any, index: number) => void;
   handleBoardPointerUp: (event: any, index: number) => void;
 };
 
@@ -198,6 +192,7 @@ const CandyTile = React.memo(
           borderBottomRightRadius: outerCorners.bottomRight ? 10 : 0,
           borderBottomLeftRadius: outerCorners.bottomLeft ? 10 : 0,
           backgroundColor: '#087BCC',
+          zIndex: isCrate ? 0 : 1,
         },
         Platform.OS === 'web' && ({ touchAction: 'none', userSelect: 'none' } as any),
         isHandSelected && {
@@ -207,25 +202,22 @@ const CandyTile = React.memo(
         },
       ]}
       {...(Platform.OS === 'web' ? {} : panResponder.panHandlers)}
-      // @ts-ignore
-      onPointerDown={
-        Platform.OS === 'web'
-          ? (event) => interactionHandlers.current.handlePointerDown(event, index)
-          : undefined
-      }
       onPointerUp={
         Platform.OS === 'web'
           ? (event) => interactionHandlers.current.handleBoardPointerUp(event, index)
           : undefined
       }
-      onTouchStart={
-        Platform.OS !== 'web'
-          ? (event) => interactionHandlers.current.handlePointerDown(event, index)
-          : undefined
-      }
     >
       {isCrate ? (
-        <View style={{ width: tileSize, height: tileSize, alignItems: 'center', justifyContent: 'center' }}>
+        <View
+          pointerEvents="none"
+          style={{
+            width: tileSize,
+            height: tileSize,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
           <Image
             source={crateSource}
             style={{ width: tileSize * 2.1, height: tileSize * 2.1 }}
@@ -1761,8 +1753,27 @@ function CandyCharacter({
 }
 
 export default function GameScreen() {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const isLandscape = screenWidth > screenHeight;
+  const mapWidth = screenWidth;
+  const mapHeight = screenHeight - 85;
+  const boosterButtonSize = isLandscape ? 36 : 52;
+  const maxBoardTileSize = Math.min(
+    128,
+    Math.max(76, Math.min(screenWidth / COLS, screenHeight / ROWS)),
+  );
+  const initialTileSize = Math.floor(
+    Math.min(
+      maxBoardTileSize,
+      screenWidth / (COLS + 0.5),
+      screenHeight / (ROWS + 1.5),
+    ),
+  );
   const insets = useSafeAreaInsets();
-  const [boardCellSize, setBoardCellSize] = useState(tileSize);
+  const [boardCellSize, setBoardCellSize] = useState(initialTileSize);
+  tileSize = boardCellSize;
+  boardWidth = tileSize * COLS;
+  boardHeight = tileSize * ROWS;
   const renderedBoardWidth = boardCellSize * COLS;
   const renderedBoardHeight = boardCellSize * ROWS;
   const boardFieldSizeRef = useRef({ width: 0, height: 0 });
@@ -1776,7 +1787,13 @@ export default function GameScreen() {
     if (width <= 24 || height <= reservedHeight + 24) return;
     const nextTileSize = Math.max(
       1,
-      Math.floor(Math.min(76, (width - 24) / cols, (height - reservedHeight - 24) / rows)),
+      Math.floor(
+        Math.min(
+          maxBoardTileSize,
+          (width - 24) / cols,
+          (height - reservedHeight - 24) / rows,
+        ),
+      ),
     );
     tileSize = nextTileSize;
     boardWidth = tileSize * cols;
@@ -1986,7 +2003,6 @@ export default function GameScreen() {
   const nextCandyIdRef = useRef(0);
   const tileDropAnimsRef = useRef(new Map<string, Animated.Value>());
   const tileInteractionHandlersRef = useRef<TileInteractionHandlers>({
-    handlePointerDown: () => {},
     handleBoardPointerUp: () => {},
   });
   const movesRef = useRef<number>(STARTING_MOVES);
@@ -2077,6 +2093,8 @@ export default function GameScreen() {
   const colorBombLightningIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const gameRootRef = useRef<View>(null);
   const boardContainerRef = useRef<View>(null);
+  const boardGridRef = useRef<View>(null);
+  const boardGridBoundsRef = useRef({ x: 0, y: 0, width: 0, height: 0 });
   const targetBadgeRefs = useRef<Partial<Record<TargetId, View>>>({});
 
   const finishBoardAnimation = () => {
@@ -2136,7 +2154,7 @@ export default function GameScreen() {
       repairInterruptedBoard();
       isAnimatingRef.current = false;
       boardAnimationFailsafeRef.current = null;
-    }, 12000);
+    }, 8000);
   };
   useEffect(() => () => {
     if (boardAnimationFailsafeRef.current) clearTimeout(boardAnimationFailsafeRef.current);
@@ -4794,57 +4812,73 @@ export default function GameScreen() {
 
     const dx = ((secondIndex % COLS) - (firstIndex % COLS)) * tileSize;
     const dy = (Math.floor(secondIndex / COLS) - Math.floor(firstIndex / COLS)) * tileSize;
-    beginBoardAnimation();
-    setDraggedIndex(firstIndex);
-    setSwapTargetIndex(secondIndex);
-    dragPosition.setValue({ x: 0, y: 0 });
-    swapPosition.setValue({ x: 0, y: 0 });
+    try {
+      beginBoardAnimation();
+      setDraggedIndex(firstIndex);
+      setSwapTargetIndex(secondIndex);
+      dragPosition.setValue({ x: 0, y: 0 });
+      swapPosition.setValue({ x: 0, y: 0 });
 
-    Animated.parallel([
-      Animated.timing(dragPosition, {
-        toValue: { x: dx, y: dy },
-        duration: 180,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(swapPosition, {
-        toValue: { x: -dx, y: -dy },
-        duration: 180,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start(({ finished }) => {
-      clearDrag();
-      if (!finished) {
-        finishBoardAnimation();
-        return;
-      }
-      boardRef.current = swappedBoard;
-      candyIdsRef.current = swappedCandyIds;
-      setBoard(swappedBoard);
-      consumeBooster('hand');
-      deactivateBooster();
+      Animated.parallel([
+        Animated.timing(dragPosition, {
+          toValue: { x: dx, y: dy },
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(swapPosition, {
+          toValue: { x: -dx, y: -dy },
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start(({ finished }) => {
+        let animationContinues = false;
+        try {
+          clearDrag();
+          if (!finished) return;
+          boardRef.current = swappedBoard;
+          candyIdsRef.current = swappedCandyIds;
+          setBoard(swappedBoard);
+          consumeBooster('hand');
+          deactivateBooster();
 
-      const { matched, specialCreations } = getIndicesMatchesWithSpecials(
-        swappedBoard,
-        crateRef.current,
-        [firstIndex, secondIndex],
-      );
-      if (matched.length > 0) {
-        applyGravityAndFill(
-          swappedBoard,
-          matched,
-          movesRef.current,
-          specialCreations,
-          [],
-          false,
-          false,
-          true,
-        );
-      } else {
+          const { matched, specialCreations } = getIndicesMatchesWithSpecials(
+            swappedBoard,
+            crateRef.current,
+            [firstIndex, secondIndex],
+          );
+          if (matched.length > 0) {
+            applyGravityAndFill(
+              swappedBoard,
+              matched,
+              movesRef.current,
+              specialCreations,
+              [],
+              false,
+              false,
+              true,
+            );
+            animationContinues = true;
+          }
+        } finally {
+          if (!animationContinues) {
+            try {
+              clearDrag();
+            } finally {
+              finishBoardAnimation();
+            }
+          }
+        }
+      });
+    } catch (error) {
+      try {
+        clearDrag();
+      } finally {
         finishBoardAnimation();
       }
-    });
+      throw error;
+    }
   };
 
   const handleBoosterBoardTap = (index: number) => {
@@ -5291,12 +5325,17 @@ export default function GameScreen() {
     if (direction === 'DOWN' && row < ROWS - 1) targetIndex = startIndex + COLS;
 
     if (targetIndex === -1) return -1;
-    const blocked = getBlockedCellSet();
-    if (blocked.has(startIndex) || blocked.has(targetIndex)) return -1;
+    const isSwappableCell = (index: number) =>
+      isPlayableIndex(index) && !crateRef.current.includes(index);
+    if (!isSwappableCell(startIndex) || !isSwappableCell(targetIndex)) return -1;
 
     return targetIndex;
   };
-  const getSwipeThreshold = () => Math.max(12, Math.min(20, tileSize * 0.28));
+  const getSwipeThreshold = () => tileSize * 0.22;
+  const getSwipeDirection = (dx: number, dy: number): 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' =>
+    Math.abs(dx) > Math.abs(dy)
+      ? dx > 0 ? 'RIGHT' : 'LEFT'
+      : dy > 0 ? 'DOWN' : 'UP';
 
   const handleSwipeMove = (startIndex: number, direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => {
     const targetIndex = getSwapTarget(startIndex, direction);
@@ -5312,111 +5351,135 @@ export default function GameScreen() {
     const dy = (Math.floor(targetIndex / COLS) - Math.floor(startIndex / COLS)) * tileSize;
 
     soundManager.playSwap();
-    beginBoardAnimation();
-    setDraggedIndex(startIndex);
-    setSwapTargetIndex(targetIndex);
+    try {
+      beginBoardAnimation();
+      setDraggedIndex(startIndex);
+      setSwapTargetIndex(targetIndex);
+      dragPosition.setValue({ x: 0, y: 0 });
+      swapPosition.setValue({ x: 0, y: 0 });
 
-    dragPosition.setValue({ x: 0, y: 0 });
-    swapPosition.setValue({ x: 0, y: 0 });
+      Animated.parallel([
+        Animated.timing(dragPosition, {
+          toValue: { x: dx, y: dy },
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(swapPosition, {
+          toValue: { x: -dx, y: -dy },
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start(({ finished }) => {
+        let animationContinues = false;
+        try {
+          if (!finished) return;
+          if (isColorSpecial(piece1) && isColorSpecial(piece2)) {
+            clearDrag();
+            const swapped = [...currentBoard];
+            const swappedCandyIds = [...currentCandyIds];
+            swapped[startIndex] = piece2;
+            swapped[targetIndex] = piece1;
+            [swappedCandyIds[startIndex], swappedCandyIds[targetIndex]] = [
+              swappedCandyIds[targetIndex],
+              swappedCandyIds[startIndex],
+            ];
+            const remainingMoves = Math.max(0, movesRef.current - 1);
+            boardRef.current = swapped;
+            candyIdsRef.current = swappedCandyIds;
+            setBoard(swapped);
+            applyGravityAndFill(swapped, [startIndex, targetIndex], remainingMoves);
+            animationContinues = true;
+            return;
+          }
+          if (piece1 === 'bomb' || piece2 === 'bomb') {
+            const bombIndex = piece1 === 'bomb' ? startIndex : targetIndex;
+            const otherPiece = piece1 === 'bomb' ? piece2 : piece1;
+            const otherIndex = piece1 === 'bomb' ? targetIndex : startIndex;
+            clearDrag();
+            executeColorBumperBlast(bombIndex, otherPiece, otherIndex);
+            animationContinues = true;
+            return;
+          }
 
-    Animated.parallel([
-      Animated.timing(dragPosition, {
-        toValue: { x: dx, y: dy },
-        duration: 180,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(swapPosition, {
-        toValue: { x: -dx, y: -dy },
-        duration: 180,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start(({ finished }) => {
-      if (!finished) {
-        clearDrag();
-        finishBoardAnimation();
-        return;
-      }
-      if (isColorSpecial(piece1) && isColorSpecial(piece2)) {
-        clearDrag();
-        const swapped = [...currentBoard];
-        const swappedCandyIds = [...currentCandyIds];
-        swapped[startIndex] = piece2;
-        swapped[targetIndex] = piece1;
-        [swappedCandyIds[startIndex], swappedCandyIds[targetIndex]] = [
-          swappedCandyIds[targetIndex],
-          swappedCandyIds[startIndex],
-        ];
-        const remainingMoves = Math.max(0, movesRef.current - 1);
-        boardRef.current = swapped;
-        candyIdsRef.current = swappedCandyIds;
-        setBoard(swapped);
-        applyGravityAndFill(swapped, [startIndex, targetIndex], remainingMoves);
-        return;
-      }
-      if (piece1 === 'bomb' || piece2 === 'bomb') {
-        const bombIndex = piece1 === 'bomb' ? startIndex : targetIndex;
-        const otherPiece = piece1 === 'bomb' ? piece2 : piece1;
-        const otherIndex = piece1 === 'bomb' ? targetIndex : startIndex;
-        clearDrag();
-        executeColorBumperBlast(bombIndex, otherPiece, otherIndex);
-        return;
-      }
+          const swapped = [...currentBoard];
+          const swappedCandyIds = [...currentCandyIds];
+          swapped[startIndex] = piece2;
+          swapped[targetIndex] = piece1;
+          [swappedCandyIds[startIndex], swappedCandyIds[targetIndex]] = [
+            swappedCandyIds[targetIndex],
+            swappedCandyIds[startIndex],
+          ];
 
-      const swapped = [...currentBoard];
-      const swappedCandyIds = [...currentCandyIds];
-      swapped[startIndex] = piece2;
-      swapped[targetIndex] = piece1;
-      [swappedCandyIds[startIndex], swappedCandyIds[targetIndex]] = [
-        swappedCandyIds[targetIndex],
-        swappedCandyIds[startIndex],
-      ];
+          const { matched, specialCreations } = getIndicesMatchesWithSpecials(
+            swapped,
+            crateRef.current,
+            [startIndex, targetIndex],
+          );
+          const isValidMatch =
+            matched.includes(startIndex) || matched.includes(targetIndex);
 
-      const { matched, specialCreations } = getIndicesMatchesWithSpecials(
-        swapped,
-        crateRef.current,
-        [targetIndex, startIndex],
-      );
-      const isValidMatch = matched.length > 0 && matched.some((i) => i === startIndex || i === targetIndex);
+          if (!isValidMatch) {
+            soundManager.playInvalid();
+            Animated.parallel([
+              Animated.timing(dragPosition, {
+                toValue: { x: 0, y: 0 },
+                duration: 180,
+                easing: Easing.out(Easing.back(1.15)),
+                useNativeDriver: true,
+              }),
+              Animated.timing(swapPosition, {
+                toValue: { x: 0, y: 0 },
+                duration: 180,
+                easing: Easing.out(Easing.back(1.15)),
+                useNativeDriver: true,
+              }),
+            ]).start(() => {
+              try {
+                clearDrag();
+              } finally {
+                finishBoardAnimation();
+              }
+            });
+            animationContinues = true;
+            return;
+          }
 
-      if (!isValidMatch) {
-        soundManager.playInvalid();
-        Animated.parallel([
-          Animated.timing(dragPosition, {
-            toValue: { x: 0, y: 0 },
-            duration: 180,
-            easing: Easing.out(Easing.back(1.15)),
-            useNativeDriver: true,
-          }),
-          Animated.timing(swapPosition, {
-            toValue: { x: 0, y: 0 },
-            duration: 180,
-            easing: Easing.out(Easing.back(1.15)),
-            useNativeDriver: true,
-          }),
-        ]).start(() => {
           clearDrag();
-          finishBoardAnimation();
-        });
-      } else {
+          const remainingMoves = movesRef.current - 1;
+          boardRef.current = swapped;
+          candyIdsRef.current = swappedCandyIds;
+          setBoard(swapped);
+          applyGravityAndFill(
+            swapped,
+            matched,
+            remainingMoves,
+            specialCreations,
+            [],
+            false,
+            false,
+            true,
+          );
+          animationContinues = true;
+        } finally {
+          if (!animationContinues) {
+            try {
+              clearDrag();
+            } finally {
+              finishBoardAnimation();
+            }
+          }
+        }
+      });
+    } catch (error) {
+      try {
         clearDrag();
-        const remainingMoves = movesRef.current - 1;
-        boardRef.current = swapped;
-        candyIdsRef.current = swappedCandyIds;
-        setBoard(swapped);
-        applyGravityAndFill(
-          swapped,
-          matched,
-          remainingMoves,
-          specialCreations,
-          [],
-          false,
-          false,
-          true,
-        );
+      } finally {
+        finishBoardAnimation();
       }
-    });
+      throw error;
+    }
   };
 
   const getPointerPosition = (event: any) => {
@@ -5428,12 +5491,39 @@ export default function GameScreen() {
     };
   };
 
+  const getBoardCellIndex = (pageX: number, pageY: number) => {
+    const { x, y, width, height } = boardGridBoundsRef.current;
+    const localX = pageX - x;
+    const localY = pageY - y;
+    if (width <= 0 || height <= 0 || localX < 0 || localY < 0 || localX >= width || localY >= height) {
+      return -1;
+    }
+
+    const fromCol = Math.floor(localX / tileSize);
+    const fromRow = Math.floor(localY / tileSize);
+    if (fromCol < 0 || fromCol >= COLS || fromRow < 0 || fromRow >= ROWS) return -1;
+    return fromRow * COLS + fromCol;
+  };
+
   const handlePointerDown = (event: any, index: number) => {
     const boosterActive = activeBoosterRef.current !== null;
     if (gameOverRef.current || (!boosterActive && movesRef.current <= 0)) return;
-    if (!boosterActive && crateRef.current.includes(index)) return;
     const { x, y } = getPointerPosition(event);
-    touchStartRef.current = { x, y, index };
+    const boardIndex = getBoardCellIndex(x, y);
+    const startIndex = boardIndex >= 0 ? boardIndex : index;
+    if (
+      !isPlayableIndex(startIndex) ||
+      (!boosterActive && crateRef.current.includes(startIndex))
+    ) {
+      return;
+    }
+    touchStartRef.current = { x, y, index: startIndex };
+  };
+
+  const handleBoardPointerDown = (event: any) => {
+    const { x, y } = getPointerPosition(event);
+    const index = getBoardCellIndex(x, y);
+    if (index >= 0) handlePointerDown(event, index);
   };
 
   const handlePointerMove = (event: any) => {
@@ -5452,29 +5542,57 @@ export default function GameScreen() {
       const startIndex = touchStartRef.current.index;
       touchStartRef.current = null;
 
-      const direction =
-        Math.abs(dx) > Math.abs(dy)
-          ? dx > 0 ? 'RIGHT' : 'LEFT'
-          : dy > 0 ? 'DOWN' : 'UP';
-
-      handleSwipeMove(startIndex, direction);
+      handleSwipeMove(startIndex, getSwipeDirection(dx, dy));
     }
   };
 
   const handleBoardPointerUp = (event: any, index: number) => {
     const start = touchStartRef.current;
-    touchStartRef.current = null;
-    if (!start || start.index !== index || !activeBoosterRef.current) return;
+    if (!start) return;
 
     const { x, y } = getPointerPosition(event);
+    const dx = x - start.x;
+    const dy = y - start.y;
     const threshold = getSwipeThreshold();
-    if (Math.abs(x - start.x) > threshold || Math.abs(y - start.y) > threshold) return;
-    handleBoosterBoardTap(index);
+    touchStartRef.current = null;
+
+    if (activeBoosterRef.current) {
+      const releaseIndex = getBoardCellIndex(x, y);
+      if (
+        start.index === (releaseIndex >= 0 ? releaseIndex : index) &&
+        Math.abs(dx) <= threshold &&
+        Math.abs(dy) <= threshold
+      ) {
+        handleBoosterBoardTap(start.index);
+      }
+      return;
+    }
+
+    if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
+      handleSwipeMoveRef.current(start.index, getSwipeDirection(dx, dy));
+    }
   };
 
-  tileInteractionHandlersRef.current = { handlePointerDown, handleBoardPointerUp };
+  tileInteractionHandlersRef.current = { handleBoardPointerUp };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event: any) => {
+    const start = touchStartRef.current;
+    if (!start) return;
+    const { x, y } = getPointerPosition(event);
+    const dx = x - start.x;
+    const dy = y - start.y;
+    const threshold = getSwipeThreshold();
+    touchStartRef.current = null;
+
+    if (
+      !activeBoosterRef.current &&
+      (Math.abs(dx) > threshold || Math.abs(dy) > threshold)
+    ) {
+      handleSwipeMoveRef.current(start.index, getSwipeDirection(dx, dy));
+    }
+  };
+
+  const handlePointerCancel = () => {
     touchStartRef.current = null;
   };
 
@@ -5490,15 +5608,26 @@ export default function GameScreen() {
   if (tilePanRespondersRef.current.length !== ROWS * COLS) {
     tilePanRespondersRef.current = Array.from({ length: ROWS * COLS }, (_, index) => {
       let swipeHandled = false;
+      let swipeStartIndex = index;
 
       return PanResponder.create({
-        onStartShouldSetPanResponder: () =>
-          !gameOverRef.current &&
-          !isAnimatingRef.current &&
-          (activeBoosterRef.current !== null ||
-            (movesRef.current > 0 && !crateRef.current.includes(index))),
-        onPanResponderGrant: () => {
+        onStartShouldSetPanResponder: (event) => {
+          const { x, y } = getPointerPosition(event);
+          const boardIndex = getBoardCellIndex(x, y);
+          const touchIndex = boardIndex >= 0 ? boardIndex : index;
+          return (
+            !gameOverRef.current &&
+            !isAnimatingRef.current &&
+            isPlayableIndex(touchIndex) &&
+            (activeBoosterRef.current !== null ||
+              (movesRef.current > 0 && !crateRef.current.includes(touchIndex)))
+          );
+        },
+        onPanResponderGrant: (event) => {
           swipeHandled = false;
+          const { x, y } = getPointerPosition(event);
+          const boardIndex = getBoardCellIndex(x, y);
+          swipeStartIndex = boardIndex >= 0 ? boardIndex : index;
         },
         onPanResponderMove: (_, gestureState) => {
           if (swipeHandled) return;
@@ -5514,22 +5643,31 @@ export default function GameScreen() {
           swipeHandled = true;
           if (activeBoosterRef.current) return;
 
-          const direction =
-            Math.abs(dx) > Math.abs(dy)
-              ? dx > 0 ? 'RIGHT' : 'LEFT'
-              : dy > 0 ? 'DOWN' : 'UP';
-          handleSwipeMoveRef.current(index, direction);
+          handleSwipeMoveRef.current(
+            swipeStartIndex,
+            getSwipeDirection(dx, dy),
+          );
         },
         onPanResponderRelease: (_, gestureState) => {
           touchStartRef.current = null;
-          if (
-            !swipeHandled &&
-            activeBoosterRef.current &&
-            Math.abs(gestureState.dx) <= getSwipeThreshold() &&
-            Math.abs(gestureState.dy) <= getSwipeThreshold()
-          ) {
-            handleBoosterBoardTapRef.current(index);
+          if (swipeHandled) return;
+          swipeHandled = true;
+          const threshold = getSwipeThreshold();
+          const crossedSwipeThreshold =
+            Math.abs(gestureState.dx) > threshold ||
+            Math.abs(gestureState.dy) > threshold;
+          if (activeBoosterRef.current) {
+            if (!crossedSwipeThreshold) handleBoosterBoardTapRef.current(index);
+          } else if (crossedSwipeThreshold) {
+            handleSwipeMoveRef.current(
+              swipeStartIndex,
+              getSwipeDirection(gestureState.dx, gestureState.dy),
+            );
           }
+        },
+        onPanResponderTerminate: () => {
+          swipeHandled = true;
+          touchStartRef.current = null;
         },
         onPanResponderTerminationRequest: () => false,
       });
@@ -5958,10 +6096,10 @@ export default function GameScreen() {
   const placeSelectedDebugMapPoint = (pageX: number, pageY: number) => {
     if (!ENABLE_MAP_POSITION_DEBUG || !debugMapEditMode || !selectedDebugMapPoint) return;
     const contentY = mapScrollOffsetRef.current + pageY;
-    const pageIndex = Math.floor(contentY / MAP_H);
+    const pageIndex = Math.floor(contentY / mapHeight);
     const tileFromBottom = homeMapPageCount - 1 - pageIndex;
-    const mapX = Math.max(0, Math.min(1, pageX / MAP_W));
-    const mapY = Math.max(0, Math.min(1, (contentY - pageIndex * MAP_H) / MAP_H));
+    const mapX = Math.max(0, Math.min(1, pageX / mapWidth));
+    const mapY = Math.max(0, Math.min(1, (contentY - pageIndex * mapHeight) / mapHeight));
     setDebugMapPoints((points) =>
       points.map((point) =>
         point.levelId === selectedDebugMapPoint.levelId
@@ -6001,7 +6139,7 @@ export default function GameScreen() {
       highestUnlockedLevel,
     );
     const mapPageCount = homeMapPageCount;
-    const mapContentHeight = MAP_H * mapPageCount;
+    const mapContentHeight = mapHeight * mapPageCount;
     const debugPointIds = new Set(debugMapPoints.map((point) => point.levelId));
     const progressionPointEntries = Array.from(
       { length: Math.max(0, highestUnlockedLevel - INITIAL_HOME_MAP_LEVEL_COUNT) },
@@ -6029,6 +6167,7 @@ export default function GameScreen() {
         <View
           style={[
             styles.homeHeader,
+            isLandscape && styles.homeHeaderLandscape,
             { top: Platform.OS === 'ios' ? 45 : (StatusBar.currentHeight ?? 0) + 7 },
           ]}
         >
@@ -6163,7 +6302,7 @@ export default function GameScreen() {
             StyleSheet.absoluteFill,
             {
               flex: 1,
-              bottom: 86 + (Platform.OS === 'ios' ? 34 : 24),
+              bottom: (isLandscape ? 60 : 86) + (Platform.OS === 'ios' ? 34 : 24),
             },
           ]}
           contentContainerStyle={{ height: mapContentHeight, minHeight: mapContentHeight }}
@@ -6181,7 +6320,7 @@ export default function GameScreen() {
           }}
         >
           <View
-            style={{ width: MAP_W, height: mapContentHeight, position: 'relative' }}
+            style={{ width: mapWidth, height: mapContentHeight, position: 'relative' }}
             onPointerDown={
               ENABLE_MAP_POSITION_DEBUG
                 ? (event) => {
@@ -6214,9 +6353,9 @@ export default function GameScreen() {
                   source={HOME_MAP_BACKGROUNDS[tileIndex % HOME_MAP_BACKGROUNDS.length]}
                   style={{
                     position: 'absolute',
-                    top: page * MAP_H,
-                    width: MAP_W,
-                    height: MAP_H,
+                    top: page * mapHeight,
+                    width: mapWidth,
+                    height: mapHeight,
                   }}
                   resizeMode="stretch"
                   fadeDuration={0}
@@ -6230,8 +6369,8 @@ export default function GameScreen() {
                 style={[
                   styles.mapSeamTransition,
                   {
-                    top: page * MAP_H - MAP_SEAM_HEIGHT / 2,
-                    width: MAP_W,
+                    top: page * mapHeight - MAP_SEAM_HEIGHT / 2,
+                    width: mapWidth,
                     height: MAP_SEAM_HEIGHT,
                   },
                 ]}
@@ -6254,20 +6393,20 @@ export default function GameScreen() {
                 <View
                   style={[
                     styles.mapSeamCloud,
-                    { left: -MAP_W * 0.08, top: 26, width: MAP_W * 0.55 },
+                    { left: -mapWidth * 0.08, top: 26, width: mapWidth * 0.55 },
                   ]}
                 />
                 <View
                   style={[
                     styles.mapSeamCloud,
                     styles.mapSeamCloudLower,
-                    { left: MAP_W * 0.2, top: 17, width: MAP_W * 0.32 },
+                    { left: mapWidth * 0.2, top: 17, width: mapWidth * 0.32 },
                   ]}
                 />
                 <View
                   style={[
                     styles.mapSeamCloud,
-                    { right: -MAP_W * 0.08, bottom: 18, width: MAP_W * 0.5 },
+                    { right: -mapWidth * 0.08, bottom: 18, width: mapWidth * 0.5 },
                   ]}
                 />
                 <LinearGradient
@@ -6320,8 +6459,8 @@ export default function GameScreen() {
             ))}
             {mapLevelPoints.map(({ levelId, pageIndex, x, y }) => {
               const spotSize = 42;
-              const origLeft = x * MAP_W - spotSize / 2;
-              const origTop = pageIndex * MAP_H + y * MAP_H - spotSize / 2;
+              const origLeft = x * mapWidth - spotSize / 2;
+              const origTop = pageIndex * mapHeight + y * mapHeight - spotSize / 2;
               const isUnlocked = levelProgressLoaded && levelId <= highestUnlockedLevel;
               const isCurrentLevel = levelProgressLoaded && levelId === highestUnlockedLevel;
               const markerStyle = {
@@ -6590,36 +6729,52 @@ export default function GameScreen() {
         <View
           style={[
             styles.homeDock,
+            isLandscape && styles.homeDockLandscape,
             { bottom: Platform.OS === 'ios' ? 34 : 24 },
           ]}
         >
           <TouchableOpacity
             accessibilityRole="button"
             onPress={() => setActiveModal('shop')}
-            style={styles.homeDockItem}
+            style={[styles.homeDockItem, isLandscape && styles.homeDockItemLandscape]}
           >
-            <View style={[styles.homeDockIcon, styles.shopDockIcon]}>
-              <Text style={styles.homeDockEmoji}>🛍️</Text>
+            <View style={[styles.homeDockIcon, styles.shopDockIcon, isLandscape && styles.homeDockIconLandscape]}>
+              <Text style={[styles.homeDockEmoji, isLandscape && styles.homeDockEmojiLandscape]}>🛍️</Text>
             </View>
-            <Text style={styles.homeDockLabel}>Shop</Text>
+            <Text style={[styles.homeDockLabel, isLandscape && styles.homeDockLabelLandscape]}>Shop</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityState={{ selected: true }}
-            style={[styles.homeDockItem, styles.homeDockItemActive]}
+            style={[
+              styles.homeDockItem,
+              styles.homeDockItemActive,
+              isLandscape && styles.homeDockItemLandscape,
+              isLandscape && styles.homeDockActiveLandscape,
+            ]}
           >
-            <View style={[styles.homeDockIcon, styles.homeDockIconActive]}>
-              <Text style={styles.homeDockEmoji}>🏰</Text>
+            <View
+              style={[
+                styles.homeDockIcon,
+                styles.homeDockIconActive,
+                isLandscape && styles.homeDockIconActiveLandscape,
+              ]}
+            >
+              <Text style={[styles.homeDockEmoji, isLandscape && styles.homeDockEmojiLandscape]}>🏰</Text>
             </View>
-            <Text style={[styles.homeDockLabel, styles.homeDockLabelActive]}>Home</Text>
+            <Text style={[styles.homeDockLabel, styles.homeDockLabelActive, isLandscape && styles.homeDockLabelLandscape]}>Home</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel="Earn boosters by watching rewarded ads"
             disabled={!inventoryLoaded}
-            style={[styles.homeDockItem, { opacity: inventoryLoaded ? 1 : 0.55 }]}
+            style={[
+              styles.homeDockItem,
+              isLandscape && styles.homeDockItemLandscape,
+              { opacity: inventoryLoaded ? 1 : 0.55 },
+            ]}
             onPress={() => {
               rewardedAdPurposeRef.current = 'free-reward';
               setRewardToast(null);
@@ -6627,12 +6782,18 @@ export default function GameScreen() {
             }}
           >
             <View style={styles.earnDockIconWrap}>
-              <View style={[styles.homeDockIcon, styles.earnDockIcon]}>
-                <Text style={styles.homeDockEmoji}>🎬</Text>
+              <View
+                style={[
+                  styles.homeDockIcon,
+                  styles.earnDockIcon,
+                  isLandscape && styles.homeDockIconLandscape,
+                ]}
+              >
+                <Text style={[styles.homeDockEmoji, isLandscape && styles.homeDockEmojiLandscape]}>🎬</Text>
               </View>
               <View style={styles.freeRibbon}><Text style={styles.freeRibbonText}>FREE</Text></View>
             </View>
-            <Text style={styles.homeDockLabel}>Earn</Text>
+            <Text style={[styles.homeDockLabel, isLandscape && styles.homeDockLabelLandscape]}>Earn</Text>
           </TouchableOpacity>
         </View>
 
@@ -6778,7 +6939,7 @@ export default function GameScreen() {
             <LinearGradient
               colors={['#FF5CA8', '#D92B7A']}
               locations={[0, 1]}
-              style={styles.rewardCard}
+              style={[styles.rewardCard, { maxHeight: screenHeight - 4 }]}
             >
               <View pointerEvents="none" style={styles.rewardCardShine} />
               <View style={styles.rewardHeader}>
@@ -6933,7 +7094,7 @@ export default function GameScreen() {
     : 120;
   const targetIconSize = targetBadges.length > 0
     ? Math.min(
-        48,
+        isLandscape ? 26 : 48,
         Math.max(
           20,
           (targetTrayAvailableWidth - 16 - (targetBadges.length - 1) * 4) /
@@ -6950,7 +7111,7 @@ export default function GameScreen() {
       ref={gameRootRef}
       style={[
         styles.gameContainer,
-        { paddingTop: insets.top + 10 },
+        { paddingTop: insets.top + (isLandscape ? 2 : 10) },
       ]}
     >
       <StatusBar
@@ -6990,19 +7151,22 @@ export default function GameScreen() {
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         <ImageBackground
           source={require('../assets/images/gameplay_map_bg.png')}
-          resizeMode="stretch"
-          style={StyleSheet.absoluteFillObject}
+          resizeMode="cover"
+          style={[
+            StyleSheet.absoluteFillObject,
+            { width: '100%', height: '100%' },
+          ]}
         />
       </View>
-      <View style={styles.kitchenHeader}>
+      <View style={[styles.kitchenHeader, isLandscape && styles.kitchenHeaderLandscape]}>
         <View pointerEvents="none" style={styles.headerTopGlint} />
-        <View style={styles.topTableBar}>
-          <View style={styles.movesMedallion}>
+        <View style={[styles.topTableBar, isLandscape && styles.topTableBarLandscape]}>
+          <View style={[styles.movesMedallion, isLandscape && styles.movesMedallionLandscape]}>
             <View pointerEvents="none" style={styles.medallionTopGlint} />
-            <Text style={styles.movesCaption}>MOVES</Text>
-            <View style={styles.movesNumberWrap}>
-              <Text style={[styles.movesNumber, styles.movesNumberOutline]}>{moves}</Text>
-              <Text style={styles.movesNumber}>{moves}</Text>
+            <Text style={[styles.movesCaption, isLandscape && styles.movesCaptionLandscape]}>MOVES</Text>
+            <View style={[styles.movesNumberWrap, isLandscape && styles.movesNumberWrapLandscape]}>
+              <Text style={[styles.movesNumber, styles.movesNumberOutline, isLandscape && styles.movesNumberLandscape]}>{moves}</Text>
+              <Text style={[styles.movesNumber, isLandscape && styles.movesNumberLandscape]}>{moves}</Text>
             </View>
           </View>
 
@@ -7023,7 +7187,7 @@ export default function GameScreen() {
                 <Text style={styles.gameCoinPillText}>🪙 {coins.toLocaleString('en-IN')} +</Text>
               </TouchableOpacity>
             </View>
-            <View style={styles.starProgressTrack}>
+            <View style={[styles.starProgressTrack, isLandscape && styles.starProgressTrackLandscape]}>
               <View
                 style={[
                   styles.starProgressFill,
@@ -7047,7 +7211,7 @@ export default function GameScreen() {
               ))}
             </View>
             <View
-              style={styles.centerHudBottom}
+              style={[styles.centerHudBottom, isLandscape && styles.centerHudBottomLandscape]}
               onLayout={({ nativeEvent }) => {
                 const width = Math.round(nativeEvent.layout.width);
                 setTargetHudWidth((current) => current === width ? current : width);
@@ -7112,22 +7276,26 @@ export default function GameScreen() {
               </View>
 
               <Animated.View
-                style={[styles.scoreMedallion, { transform: [{ scale: scorePulse }] }]}
+                style={[
+                  styles.scoreMedallion,
+                  isLandscape && styles.scoreMedallionLandscape,
+                  { transform: [{ scale: scorePulse }] },
+                ]}
               >
                 <View pointerEvents="none" style={styles.medallionTopGlint} />
-                <Text style={styles.scoreCaption}>SCORE</Text>
-                <View style={styles.scoreNumberWrap}>
-                  <Text style={[styles.scoreHudNumber, styles.scoreNumberOutline]}>{score}</Text>
-                  <Text style={styles.scoreHudNumber}>{score}</Text>
+                <Text style={[styles.scoreCaption, isLandscape && styles.scoreCaptionLandscape]}>SCORE</Text>
+                <View style={[styles.scoreNumberWrap, isLandscape && styles.scoreNumberWrapLandscape]}>
+                  <Text style={[styles.scoreHudNumber, styles.scoreNumberOutline, isLandscape && styles.scoreHudNumberLandscape]}>{score}</Text>
+                  <Text style={[styles.scoreHudNumber, isLandscape && styles.scoreHudNumberLandscape]}>{score}</Text>
                 </View>
               </Animated.View>
             </View>
           </View>
 
-          <View style={styles.mascotRing}>
-            <View style={styles.mascotInner}>
+          <View style={[styles.mascotRing, isLandscape && styles.mascotRingLandscape]}>
+            <View style={[styles.mascotInner, isLandscape && styles.mascotInnerLandscape]}>
               <CandyCharacter
-                size={44}
+                size={isLandscape ? 30 : 44}
                 matchSignal={characterMatchSignal}
                 cheerSignal={characterCheerSignal}
               />
@@ -7141,11 +7309,11 @@ export default function GameScreen() {
         onLayout={(event) => {
           const { width, height } = event.nativeEvent.layout;
           boardFieldSizeRef.current = { width, height };
-          updateBoardCellSize(width, height, activeBooster ? 82 : 0);
+          updateBoardCellSize(width, height, 0);
         }}
         style={[
           styles.gameField,
-          activeBooster && styles.gameFieldWithBoosterHint,
+          isLandscape && styles.gameFieldLandscape,
           {
             transform: [
               {
@@ -7166,15 +7334,28 @@ export default function GameScreen() {
           ]}
         >
           <View
+            ref={boardGridRef}
+            onLayout={() => {
+              boardGridRef.current?.measureInWindow((x, y, width, height) => {
+                boardGridBoundsRef.current = { x, y, width, height };
+              });
+            }}
             style={[
               styles.board,
               { width: renderedBoardWidth, height: renderedBoardHeight },
             ]}
             // @ts-ignore
+            onPointerDown={Platform.OS === 'web' ? handleBoardPointerDown : undefined}
+            // @ts-ignore
+            onPointerCancel={Platform.OS === 'web' ? handlePointerCancel : undefined}
             onPointerMove={Platform.OS === 'web' ? handlePointerMove : undefined}
             onTouchMove={Platform.OS === 'web' ? handlePointerMove : undefined}
             onPointerUp={Platform.OS === 'web' ? handlePointerUp : undefined}
-            onTouchEnd={Platform.OS === 'web' ? handlePointerUp : undefined}
+            onTouchStart={Platform.OS !== 'web' ? handleBoardPointerDown : undefined}
+            onTouchEnd={
+              Platform.OS === 'web' ? handlePointerUp : handlePointerCancel
+            }
+            onTouchCancel={handlePointerCancel}
           >
             {/* Real Flying Shards that Scatter and Drop (Tukde hokar bikharne wala effect) */}
             {shards.map((particle) => (
@@ -7616,7 +7797,11 @@ export default function GameScreen() {
       <View
         style={[
           styles.bottomGameControls,
-          { paddingBottom: Math.max(insets.bottom + 18, 20) },
+          {
+            paddingBottom: isLandscape
+              ? Math.max(insets.bottom + 4, 4)
+              : Math.max(insets.bottom + 18, 20),
+          },
         ]}
       >
         {Platform.OS === 'android' &&
@@ -7645,8 +7830,8 @@ export default function GameScreen() {
             ) : null
           )
         ) : null}
-        <View style={styles.boosterBar}>
-          {Array.from({ length: Math.ceil(SCREEN_WIDTH / 30) + 2 }, (_, index) => (
+        <View style={[styles.boosterBar, isLandscape && styles.boosterBarLandscape]}>
+          {Array.from({ length: Math.ceil(screenWidth / 30) + 2 }, (_, index) => (
             <View
               key={`booster-stripe-${index}`}
               pointerEvents="none"
@@ -7678,11 +7863,26 @@ export default function GameScreen() {
             accessibilityLabel="Open settings"
             activeOpacity={0.78}
             onPress={() => setActiveModal('settings')}
-            style={styles.boosterActionButton}
+            style={[
+              styles.boosterActionButton,
+              isLandscape && styles.boosterActionButtonLandscape,
+            ]}
           >
-            <View style={styles.settingsGearButton}>
+            <View
+              style={[
+                styles.settingsGearButton,
+                isLandscape && styles.settingsGearButtonLandscape,
+              ]}
+            >
               <View pointerEvents="none" style={styles.settingsGearGlint} />
-              <Text style={styles.settingsGearGlyph}>⚙️</Text>
+              <Text
+                style={[
+                  styles.settingsGearGlyph,
+                  isLandscape && { fontSize: 18 },
+                ]}
+              >
+                ⚙️
+              </Text>
             </View>
             <Text style={{ color: '#FFF', fontSize: 9, fontWeight: '900', marginTop: 3 }}>Settings</Text>
           </TouchableOpacity>
@@ -7690,12 +7890,16 @@ export default function GameScreen() {
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => selectBooster('hand')}
-            style={[styles.boosterActionButton, { opacity: boosterCounts.hand > 0 ? 1 : 0.45 }]}
+            style={[
+              styles.boosterActionButton,
+              isLandscape && styles.boosterActionButtonLandscape,
+              { opacity: boosterCounts.hand > 0 ? 1 : 0.45 },
+            ]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 52,
-              height: 52,
+              maxWidth: boosterButtonSize,
+              height: boosterButtonSize,
               borderRadius: 14,
               backgroundColor: "#8C45D8",
               justifyContent: "center",
@@ -7728,12 +7932,16 @@ export default function GameScreen() {
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => selectBooster('bomb')}
-            style={[styles.boosterActionButton, { opacity: boosterCounts.bomb > 0 ? 1 : 0.45 }]}
+            style={[
+              styles.boosterActionButton,
+              isLandscape && styles.boosterActionButtonLandscape,
+              { opacity: boosterCounts.bomb > 0 ? 1 : 0.45 },
+            ]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 52,
-              height: 52,
+              maxWidth: boosterButtonSize,
+              height: boosterButtonSize,
               borderRadius: 14,
               backgroundColor: "#FFC629",
               justifyContent: "center",
@@ -7766,12 +7974,16 @@ export default function GameScreen() {
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => selectBooster('hammer')}
-            style={[styles.boosterActionButton, { opacity: boosterCounts.hammer > 0 ? 1 : 0.45 }]}
+            style={[
+              styles.boosterActionButton,
+              isLandscape && styles.boosterActionButtonLandscape,
+              { opacity: boosterCounts.hammer > 0 ? 1 : 0.45 },
+            ]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 52,
-              height: 52,
+              maxWidth: boosterButtonSize,
+              height: boosterButtonSize,
               borderRadius: 14,
               backgroundColor: "#19B86A",
               justifyContent: "center",
@@ -7804,12 +8016,16 @@ export default function GameScreen() {
             accessibilityRole="button"
             accessibilityLabel={`Use Striped Brush. ${boosterCounts.stripedBrush} available.`}
             onPress={() => selectBooster('stripedBrush')}
-            style={[styles.boosterActionButton, { opacity: boosterCounts.stripedBrush > 0 ? 1 : 0.45 }]}
+            style={[
+              styles.boosterActionButton,
+              isLandscape && styles.boosterActionButtonLandscape,
+              { opacity: boosterCounts.stripedBrush > 0 ? 1 : 0.45 },
+            ]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 52,
-              height: 52,
+              maxWidth: boosterButtonSize,
+              height: boosterButtonSize,
               borderRadius: 14,
               backgroundColor: '#E76B4A',
               justifyContent: 'center',
@@ -7842,12 +8058,16 @@ export default function GameScreen() {
             accessibilityRole="button"
             accessibilityLabel={`Use Color Bomb. ${boosterCounts.colorBomb} available.`}
             onPress={() => selectBooster('colorBomb')}
-            style={[styles.boosterActionButton, { opacity: boosterCounts.colorBomb > 0 ? 1 : 0.45 }]}
+            style={[
+              styles.boosterActionButton,
+              isLandscape && styles.boosterActionButtonLandscape,
+              { opacity: boosterCounts.colorBomb > 0 ? 1 : 0.45 },
+            ]}
           >
             <View style={{
               width: '100%',
-              maxWidth: 52,
-              height: 52,
+              maxWidth: boosterButtonSize,
+              height: boosterButtonSize,
               borderRadius: 14,
               backgroundColor: '#673AB7',
               justifyContent: 'center',
@@ -8502,11 +8722,11 @@ export default function GameScreen() {
           <Animated.View
             style={{
               position: 'absolute',
-              left: supernovaCenter.x - SCREEN_WIDTH * 0.72,
-              top: supernovaCenter.y - SCREEN_WIDTH * 0.72,
-              width: SCREEN_WIDTH * 1.44,
-              height: SCREEN_WIDTH * 1.44,
-              borderRadius: SCREEN_WIDTH,
+              left: supernovaCenter.x - screenWidth * 0.72,
+              top: supernovaCenter.y - screenWidth * 0.72,
+              width: screenWidth * 1.44,
+              height: screenWidth * 1.44,
+              borderRadius: screenWidth,
               borderWidth: 8,
               borderColor: '#FFF4B0',
               shadowColor: '#FFFFFF',
@@ -8532,9 +8752,9 @@ export default function GameScreen() {
               style={{
                 position: 'absolute',
                 left: supernovaCenter.x - 3,
-                top: supernovaCenter.y - SCREEN_HEIGHT * 0.58,
+                top: supernovaCenter.y - screenHeight * 0.58,
                 width: 6,
-                height: SCREEN_HEIGHT * 1.16,
+                height: screenHeight * 1.16,
                 backgroundColor: index % 2 === 0 ? '#FFFFFF' : '#FFF0A6',
                 opacity: supernovaAnim.interpolate({
                   inputRange: [0, 0.12, 1],
@@ -8855,6 +9075,13 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.42,
     shadowRadius: 7,
   },
+  homeHeaderLandscape: {
+    left: 6,
+    right: 6,
+    height: 58,
+    paddingHorizontal: 6,
+    borderRadius: 21,
+  },
   removeAdsNudge: {
     position: 'absolute',
     top: Platform.OS === 'ios' ? 119 : (StatusBar.currentHeight ?? 0) + 82,
@@ -9046,6 +9273,14 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.43,
     shadowRadius: 7,
   },
+  homeDockLandscape: {
+    left: 6,
+    right: 6,
+    height: 60,
+    paddingHorizontal: 6,
+    paddingTop: 2,
+    borderRadius: 22,
+  },
   homeDockItem: {
     flex: 1,
     height: 72,
@@ -9053,6 +9288,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 1,
   },
+  homeDockItemLandscape: { height: 50 },
+  homeDockActiveLandscape: { marginTop: -4 },
   homeDockItemActive: { marginTop: -13 },
   homeDockIcon: {
     width: 46,
@@ -9068,6 +9305,7 @@ const styles = StyleSheet.create({
     shadowRadius: 3,
     elevation: 5,
   },
+  homeDockIconLandscape: { width: 34, height: 34, borderRadius: 17 },
   shopDockIcon: { backgroundColor: '#B65DD1' },
   homeDockIconActive: {
     width: 56,
@@ -9078,7 +9316,9 @@ const styles = StyleSheet.create({
     borderWidth: 3,
   },
   earnDockIcon: { backgroundColor: '#FFB62E' },
+  homeDockIconActiveLandscape: { width: 40, height: 40, borderRadius: 20 },
   homeDockEmoji: { fontSize: 23 },
+  homeDockEmojiLandscape: { fontSize: 18 },
   homeDockLabel: {
     color: '#FFFDF5',
     fontSize: 11,
@@ -9088,6 +9328,7 @@ const styles = StyleSheet.create({
     textShadowRadius: 2,
   },
   homeDockLabelActive: { color: '#FFF4AE', fontSize: 12 },
+  homeDockLabelLandscape: { fontSize: 9 },
   earnDockIconWrap: { position: 'relative' },
   freeRibbon: {
     position: 'absolute',
@@ -9258,7 +9499,6 @@ const styles = StyleSheet.create({
   rewardCard: {
     width: '100%',
     maxWidth: 430,
-    maxHeight: SCREEN_HEIGHT - 4,
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 26,
@@ -9645,6 +9885,13 @@ const styles = StyleSheet.create({
     shadowRadius: 7,
     elevation: 12,
   },
+  kitchenHeaderLandscape: {
+    paddingTop: 0,
+    paddingBottom: 0,
+    borderBottomLeftRadius: 16,
+    borderBottomRightRadius: 16,
+    borderBottomWidth: 2,
+  },
   headerTopGlint: {
     position: 'absolute',
     top: 2,
@@ -9663,6 +9910,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     gap: 7,
   },
+  topTableBarLandscape: { paddingHorizontal: 6, paddingVertical: 2, gap: 4 },
   movesMedallion: {
     width: 66,
     height: 83,
@@ -9679,6 +9927,12 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.5,
     shadowRadius: 4,
     elevation: 9,
+  },
+  movesMedallionLandscape: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    borderWidth: 2,
   },
   medallionTopGlint: {
     position: 'absolute',
@@ -9698,7 +9952,9 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 2,
   },
+  movesCaptionLandscape: { fontSize: 7, letterSpacing: 0.5 },
   movesNumberWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center', minWidth: 48, height: 45 },
+  movesNumberWrapLandscape: { minWidth: 34, height: 28 },
   movesNumber: {
     color: '#FFFFFF',
     fontSize: 35,
@@ -9709,6 +9965,7 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 1, height: 2 },
     textShadowRadius: 3,
   },
+  movesNumberLandscape: { fontSize: 23, lineHeight: 26 },
   movesNumberOutline: {
     position: 'absolute',
     color: '#A80C51',
@@ -9739,6 +9996,7 @@ const styles = StyleSheet.create({
     shadowRadius: 3,
     elevation: 5,
   },
+  starProgressTrackLandscape: { height: 14, marginBottom: 2, borderWidth: 1 },
   starProgressFill: {
     position: 'absolute',
     left: 0,
@@ -9772,6 +10030,7 @@ const styles = StyleSheet.create({
     textShadowRadius: 4,
   },
   centerHudBottom: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  centerHudBottomLandscape: { gap: 2 },
   targetBadgesRow: {
     flex: 1,
     minWidth: 0,
@@ -9861,6 +10120,7 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 7,
   },
+  scoreMedallionLandscape: { width: 42, height: 42, borderRadius: 13, borderWidth: 2 },
   scoreCaption: {
     color: '#8A4B27',
     fontSize: 8,
@@ -9868,6 +10128,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
     marginTop: 4,
   },
+  scoreCaptionLandscape: { fontSize: 6, marginTop: 0 },
   scoreNumberWrap: {
     position: 'relative',
     minWidth: 48,
@@ -9875,6 +10136,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  scoreNumberWrapLandscape: { minWidth: 34, height: 17 },
   scoreHudNumber: {
     color: '#FFFFFF',
     fontSize: 14,
@@ -9884,6 +10146,7 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 2,
   },
+  scoreHudNumberLandscape: { fontSize: 11 },
   scoreNumberOutline: {
     position: 'absolute',
     color: '#A34935',
@@ -9905,6 +10168,7 @@ const styles = StyleSheet.create({
     shadowRadius: 5,
     elevation: 10,
   },
+  mascotRingLandscape: { width: 45, height: 45, borderRadius: 23, borderWidth: 3 },
   mascotInner: {
     width: 53,
     height: 53,
@@ -9916,6 +10180,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
   },
+  mascotInnerLandscape: { width: 35, height: 35, borderRadius: 18, borderWidth: 1 },
   mascotGlint: {
     position: 'absolute',
     top: 5,
@@ -9944,6 +10209,7 @@ const styles = StyleSheet.create({
     shadowRadius: 3,
     elevation: 7,
   },
+  settingsGearButtonLandscape: { height: 36, borderRadius: 11, borderWidth: 2 },
   settingsGearGlint: {
     position: 'absolute',
     top: 3,
@@ -10252,7 +10518,7 @@ const styles = StyleSheet.create({
     elevation: 7,
   },
   gameField: { flex: 1, minHeight: 0, justifyContent: 'center', alignItems: 'center' },
-  gameFieldWithBoosterHint: { paddingBottom: 82 },
+  gameFieldLandscape: { paddingHorizontal: 4 },
   bottomGameControls: { width: '100%', flexShrink: 0 },
   boosterActionButton: {
     flex: 1,
@@ -10261,6 +10527,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  boosterActionButtonLandscape: { minHeight: 48, paddingVertical: 1 },
   boosterBar: {
     marginHorizontal: 4,
     flexDirection: 'row',
@@ -10280,6 +10547,15 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
     shadowRadius: 5,
+  },
+  boosterBarLandscape: {
+    marginHorizontal: 3,
+    paddingTop: 2,
+    paddingBottom: 2,
+    paddingHorizontal: 2,
+    minHeight: 52,
+    borderRadius: 14,
+    borderWidth: 2,
   },
   boardContainer: {
     backgroundColor: 'transparent',
