@@ -13,13 +13,13 @@ import {
   StyleSheet,
   ScrollView,
   Modal,
-  StatusBar,
   useWindowDimensions,
   Platform,
   ImageBackground,
   Share,
   BackHandler,
 } from 'react-native';
+import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Audio } from 'expo-av';
 import * as Haptics from 'expo-haptics';
@@ -139,6 +139,8 @@ type CandyTileProps = {
   isDragged: boolean;
   isSwapTarget: boolean;
   isSpinningBomb: boolean;
+  isHinted: boolean;
+  hintAnimation: Animated.Value;
   impactAnimation: Animated.Value | null;
   dropAnimation: Animated.Value;
   settleAnimation: Animated.Value;
@@ -166,6 +168,8 @@ const CandyTile = React.memo(
     isDragged,
     isSwapTarget,
     isSpinningBomb,
+    isHinted,
+    hintAnimation,
     impactAnimation,
     dropAnimation,
     settleAnimation,
@@ -262,16 +266,32 @@ const CandyTile = React.memo(
             {
               transform: [
                 { translateY: dropAnimation },
+                ...(isHinted
+                  ? [
+                      {
+                        translateY: hintAnimation.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [0, -tileSize * 0.07],
+                        }),
+                      },
+                      {
+                        scale: hintAnimation.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [1, 1.04],
+                        }),
+                      },
+                    ]
+                  : []),
                 {
                   scaleX: settleAnimation.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [1, 1.08],
+                    outputRange: [1, 1.06],
                   }),
                 },
                 {
                   scaleY: settleAnimation.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [1, 0.88],
+                    outputRange: [1, 0.9],
                   }),
                 },
                 ...(impactAnimation
@@ -350,6 +370,8 @@ const CandyTile = React.memo(
     previous.isDragged === next.isDragged &&
     previous.isSwapTarget === next.isSwapTarget &&
     previous.isSpinningBomb === next.isSpinningBomb &&
+    previous.isHinted === next.isHinted &&
+    previous.hintAnimation === next.hintAnimation &&
     previous.impactAnimation === next.impactAnimation &&
     previous.dropAnimation === next.dropAnimation &&
     previous.settleAnimation === next.settleAnimation &&
@@ -362,6 +384,7 @@ CandyTile.displayName = 'CandyTile';
 
 const CANDY_PARTICLE_COLORS: { [key: string]: string } = {
   red: '#FF1744',
+  orange: '#FF8A00',
   blue: '#00E5FF',
   egg: '#00E676',
   star: '#FFEA00',
@@ -2019,6 +2042,8 @@ export default function GameScreen() {
   }, [screen]);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [swapTargetIndex, setSwapTargetIndex] = useState<number | null>(null);
+  const [hintedMatchIndices, setHintedMatchIndices] = useState<number[]>([]);
+  const [hintActivity, setHintActivity] = useState(0);
   const [colorBombBolts, setColorBombBolts] = useState<ColorBombBolt[]>([]);
   const [flyingFishEffect, setFlyingFishEffect] = useState<FlyingFishEffect | null>(null);
   const [stripedBeamEffects, setStripedBeamEffects] = useState<StripedBeamEffect[]>([]);
@@ -2051,6 +2076,11 @@ export default function GameScreen() {
   const tileDropAnimsRef = useRef(new Map<string, Animated.Value>());
   const tileSettleAnimsRef = useRef(new Map<string, Animated.Value>());
   const tileMatchAnimsRef = useRef(new Map<string, Animated.Value>());
+  const hintTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hintLoopRef = useRef<Animated.CompositeAnimation | null>(null);
+  const hintMoveFinderRef = useRef<
+    (currentBoard: string[], blockedCells?: number[]) => number[] | null
+  >(() => null);
   const tileInteractionHandlersRef = useRef<TileInteractionHandlers>({
     handleBoardPointerUp: () => {},
   });
@@ -2138,6 +2168,7 @@ export default function GameScreen() {
   const currentLevelFloat = useRef(new Animated.Value(0)).current;
   const currentLevelPulse = useRef(new Animated.Value(0)).current;
   const scorePulse = useRef(new Animated.Value(1)).current;
+  const hintAnimation = useRef(new Animated.Value(0)).current;
   const targetFlightGeneration = useRef(0);
   const specialResolutionGenerationRef = useRef(0);
   const boardAnimationFailsafeRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2150,12 +2181,26 @@ export default function GameScreen() {
   const boardGridBoundsRef = useRef({ x: 0, y: 0, width: 0, height: 0 });
   const targetBadgeRefs = useRef<Partial<Record<TargetId, View>>>({});
 
+  const resetHintIdleTimer = () => {
+    if (hintTimeoutRef.current) {
+      clearTimeout(hintTimeoutRef.current);
+      hintTimeoutRef.current = null;
+    }
+    hintLoopRef.current?.stop();
+    hintLoopRef.current = null;
+    hintAnimation.stopAnimation();
+    hintAnimation.setValue(0);
+    setHintedMatchIndices([]);
+    setHintActivity((activity) => activity + 1);
+  };
+
   const finishBoardAnimation = () => {
     isAnimatingRef.current = false;
     if (boardAnimationFailsafeRef.current) {
       clearTimeout(boardAnimationFailsafeRef.current);
       boardAnimationFailsafeRef.current = null;
     }
+    resetHintIdleTimer();
   };
   const beginBoardAnimation = () => {
     isAnimatingRef.current = true;
@@ -3386,7 +3431,7 @@ export default function GameScreen() {
     const now = Date.now();
     const particlesPerCandy = Math.max(
       1,
-      Math.min(3, Math.floor(MAX_MATCH_BURST_PARTICLES / Math.max(1, indices.length))),
+      Math.min(4, Math.floor(MAX_MATCH_BURST_PARTICLES / Math.max(1, indices.length))),
     );
     const particles: ExplosionParticle[] = indices.flatMap((idx, candyIndex) => {
       const col = idx % COLS;
@@ -3407,6 +3452,7 @@ export default function GameScreen() {
 
       if (!pColor && !isCrateBreak) {
         if (itemKey.includes('blue')) pColor = '#00E5FF';
+        else if (itemKey.includes('orange')) pColor = '#FF8A00';
         else if (itemKey.includes('egg')) pColor = '#00E676';
         else if (itemKey.includes('star')) pColor = '#FFEA00';
         else if (itemKey.includes('purple')) pColor = '#D500F9';
@@ -3417,7 +3463,7 @@ export default function GameScreen() {
         const isGlint = particlesPerCandy > 1 && particleIndex === particlesPerCandy - 1;
         const angle =
           (Math.PI * 2 * particleIndex) / particlesPerCandy + Math.random() * 0.55;
-        const speed = tileSize * (0.42 + Math.random() * 0.42);
+        const speed = tileSize * (0.48 + Math.random() * 0.5);
         return {
           id: `shard_${generation}_${now}_${idx}_${candyIndex}_${particleIndex}`,
           x: cx,
@@ -3427,7 +3473,7 @@ export default function GameScreen() {
           rotation: (Math.random() < 0.5 ? -1 : 1) * (150 + Math.random() * 270),
           progress: new Animated.Value(0),
           color: isGlint ? '#FFFFFF' : pColor,
-          size: tileSize * (isGlint ? 0.3 : 0.12 + Math.random() * 0.06),
+          size: tileSize * (isGlint ? 0.34 : 0.16 + Math.random() * 0.08),
           showBurst: isGlint,
           isGlint,
         };
@@ -3647,7 +3693,7 @@ export default function GameScreen() {
                 startY,
                 targetX: targetCenterX,
                 targetY: targetCenterY,
-                arcHeight: Math.min(84, Math.max(34, Math.abs(targetCenterY - startY) * 0.12 + 30)),
+                arcHeight: Math.min(64, Math.max(20, Math.abs(targetCenterY - startY) * 0.08 + 16)),
                 rotation: (flightIndex % 2 === 0 ? 1 : -1) * 16,
               },
             ]);
@@ -4051,43 +4097,320 @@ export default function GameScreen() {
     return { matched: Array.from(matched), specialCreations };
   };
 
-  const hasPossibleMoves = (
+  const getPossibleMoves = (
     currentBoard: string[],
     blockedCells = crateRef.current,
-    minimumMoves = 2,
-  ) => {
+    moveLimit = Number.POSITIVE_INFINITY,
+  ): [number, number][] => {
+    if (moveLimit <= 0) return [];
     const blocked = getBlockedCellSet(blockedCells);
-    let possibleMoves = 0;
+    const possibleMoves: [number, number][] = [];
     for (let index = 0; index < currentBoard.length; index++) {
-      if (blocked.has(index)) continue;
+      if (blocked.has(index) || !currentBoard[index]) continue;
       const neighbors = [
         index % COLS < COLS - 1 ? index + 1 : -1,
         Math.floor(index / COLS) < ROWS - 1 ? index + COLS : -1,
       ];
       for (const neighbor of neighbors) {
-        if (neighbor < 0 || blocked.has(neighbor)) continue;
+        if (neighbor < 0 || blocked.has(neighbor) || !currentBoard[neighbor]) continue;
         const firstCandy = currentBoard[index];
         const secondCandy = currentBoard[neighbor];
+        let isValidMove = false;
         if (
           (isColorSpecial(firstCandy) && isColorSpecial(secondCandy)) ||
           firstCandy === 'bomb' ||
           secondCandy === 'bomb'
         ) {
-          possibleMoves++;
+          isValidMove = true;
         } else {
           const swapped = [...currentBoard];
           swapped[index] = secondCandy;
           swapped[neighbor] = firstCandy;
           const result = getIndicesMatchesWithSpecials(swapped, blockedCells);
-          if (result.matched.some((matchIndex) => matchIndex === index || matchIndex === neighbor)) {
-            possibleMoves++;
-          }
+          isValidMove =
+            result.matched.includes(index) || result.matched.includes(neighbor);
         }
-        if (possibleMoves >= minimumMoves) return possibleMoves;
+        if (!isValidMove) continue;
+        possibleMoves.push([index, neighbor]);
+        if (possibleMoves.length >= moveLimit) return possibleMoves;
       }
     }
     return possibleMoves;
   };
+
+  const hasPossibleMoves = (
+    currentBoard: string[],
+    blockedCells = crateRef.current,
+    minimumMoves = 2,
+  ) => getPossibleMoves(currentBoard, blockedCells, minimumMoves).length;
+
+  const findHintMove = (
+    currentBoard: string[],
+    blockedCells = crateRef.current,
+  ): number[] | null => {
+    const blocked = getBlockedCellSet(blockedCells);
+    const crateTargetCells = blockedCells.filter(
+      (index) => index >= 0 && index < currentBoard.length,
+    );
+    const collectionTargetColor =
+      objectiveRef.current !== 'crates' && collectionRemainingRef.current > 0
+        ? collectionColorRef.current
+        : null;
+    const candidates: {
+      matchedIndices: number[];
+      distanceFromTarget: number;
+      isTargetAdjacent: boolean;
+    }[] = [];
+
+    getPossibleMoves(currentBoard, blockedCells).forEach(([firstIndex, secondIndex]) => {
+      const swapped = [...currentBoard];
+      swapped[firstIndex] = currentBoard[secondIndex];
+      swapped[secondIndex] = currentBoard[firstIndex];
+      const { matched } = getIndicesMatchesWithSpecials(swapped, blockedCells);
+      const matchingColors = new Set(
+        [firstIndex, secondIndex]
+          .filter((index) => matched.includes(index))
+          .map((index) => getCandyColor(swapped[index]))
+          .filter((color): color is string => color !== null),
+      );
+      let priorityMatchIndices = matched.filter((index) =>
+        matchingColors.has(getCandyColor(swapped[index]) || ''),
+      );
+
+      const bombIndex =
+        currentBoard[firstIndex] === 'bomb'
+          ? firstIndex
+          : currentBoard[secondIndex] === 'bomb'
+            ? secondIndex
+            : -1;
+      let bombMatchColor: string | null = null;
+      if (priorityMatchIndices.length === 0) {
+        const otherIndex = bombIndex === firstIndex ? secondIndex : firstIndex;
+        bombMatchColor = bombIndex >= 0 ? getCandyColor(swapped[otherIndex] || '') : null;
+        if (bombMatchColor) {
+          priorityMatchIndices = swapped.reduce<number[]>((indices, item, index) => {
+            if (!blocked.has(index) && getCandyColor(item || '') === bombMatchColor) {
+              indices.push(index);
+            }
+            return indices;
+          }, []);
+        }
+      }
+
+      if (priorityMatchIndices.length === 0) return;
+
+      const matchedSwapIndices = [firstIndex, secondIndex].filter((index) =>
+        matched.includes(index),
+      );
+      const hintColor =
+        matchedSwapIndices
+          .map((index) => getCandyColor(swapped[index] || ''))
+          .find((color): color is string => color !== null) ??
+        bombMatchColor ??
+        getCandyColor(swapped[priorityMatchIndices[0]] || '');
+      if (!hintColor) return;
+
+      const matchingCells = new Set(
+        priorityMatchIndices.filter(
+          (index) => getCandyColor(swapped[index] || '') === hintColor,
+        ),
+      );
+      let matchedIndices: number[];
+      if (bombMatchColor && matchedSwapIndices.length === 0) {
+        matchedIndices = Array.from(matchingCells);
+      } else {
+        const seeds = matchedSwapIndices.filter(
+          (index) => getCandyColor(swapped[index] || '') === hintColor,
+        );
+        if (seeds.length === 0) {
+          const firstMatchingCell = priorityMatchIndices.find((index) =>
+            matchingCells.has(index),
+          );
+          if (firstMatchingCell !== undefined) seeds.push(firstMatchingCell);
+        }
+
+        const matchGroup = new Set<number>();
+        const pending = [...seeds];
+        while (pending.length > 0) {
+          const index = pending.pop();
+          if (index === undefined) continue;
+          if (!matchingCells.has(index) || matchGroup.has(index)) continue;
+          matchGroup.add(index);
+
+          const column = index % COLS;
+          const neighbors = [
+            column > 0 ? index - 1 : -1,
+            column < COLS - 1 ? index + 1 : -1,
+            index >= COLS ? index - COLS : -1,
+            index + COLS < currentBoard.length ? index + COLS : -1,
+          ];
+          neighbors.forEach((neighbor) => {
+            if (neighbor >= 0 && matchingCells.has(neighbor) && !matchGroup.has(neighbor)) {
+              pending.push(neighbor);
+            }
+          });
+        }
+        matchedIndices = Array.from(matchGroup);
+      }
+
+      if (
+        matchedIndices.length === 0 ||
+        matchedIndices.some(
+          (index) => getCandyColor(swapped[index] || '') !== hintColor,
+        )
+      ) {
+        return;
+      }
+
+      const hintCellIndices = matchedIndices.map((index) =>
+        index === firstIndex ? secondIndex : index === secondIndex ? firstIndex : index,
+      );
+      if (
+        hintCellIndices.some(
+          (index) => getCandyColor(currentBoard[index] || '') !== hintColor,
+        )
+      ) {
+        return;
+      }
+
+      const matchedIndexSet = new Set(priorityMatchIndices);
+      const targetCells = new Set(crateTargetCells);
+      if (collectionTargetColor) {
+        swapped.forEach((item, index) => {
+          if (
+            !blocked.has(index) &&
+            !matchedIndexSet.has(index) &&
+            getCandyColor(item || '') === collectionTargetColor
+          ) {
+            targetCells.add(index);
+          }
+        });
+      }
+
+      const matchedCollectionTarget = Boolean(
+        collectionTargetColor &&
+          priorityMatchIndices.some(
+            (index) => getCandyColor(swapped[index] || '') === collectionTargetColor,
+          ),
+      );
+      let distanceFromTarget = Number.POSITIVE_INFINITY;
+      priorityMatchIndices.forEach((matchedIndex) => {
+        targetCells.forEach((targetIndex) => {
+          const distance =
+            Math.abs((matchedIndex % COLS) - (targetIndex % COLS)) +
+            Math.abs(
+              Math.floor(matchedIndex / COLS) - Math.floor(targetIndex / COLS),
+            );
+          distanceFromTarget = Math.min(distanceFromTarget, distance);
+        });
+      });
+
+      candidates.push({
+        matchedIndices: hintCellIndices,
+        distanceFromTarget,
+        isTargetAdjacent: matchedCollectionTarget || distanceFromTarget <= 1,
+      });
+    });
+
+    if (candidates.length === 0) return null;
+    const nonTargetCandidates = candidates.filter(
+      (candidate) => !candidate.isTargetAdjacent,
+    );
+    const rankedCandidates =
+      nonTargetCandidates.length > 0 ? nonTargetCandidates : candidates;
+    return rankedCandidates.reduce((best, candidate) =>
+      candidate.distanceFromTarget > best.distanceFromTarget ? candidate : best,
+    ).matchedIndices;
+  };
+  hintMoveFinderRef.current = findHintMove;
+
+  useEffect(() => {
+    if (hintTimeoutRef.current) {
+      clearTimeout(hintTimeoutRef.current);
+      hintTimeoutRef.current = null;
+    }
+    hintLoopRef.current?.stop();
+    hintLoopRef.current = null;
+    hintAnimation.stopAnimation();
+    hintAnimation.setValue(0);
+    setHintedMatchIndices([]);
+
+    if (
+      screen !== 'game' ||
+      board.length === 0 ||
+      gameOver ||
+      result !== null ||
+      activeModal !== null ||
+      activeBooster !== null ||
+      moves <= 0 ||
+      showSugarCrush ||
+      isAnimatingRef.current
+    ) {
+      return;
+    }
+
+    hintTimeoutRef.current = setTimeout(() => {
+      hintTimeoutRef.current = null;
+      if (
+        screen !== 'game' ||
+        gameOverRef.current ||
+        resultRef.current !== null ||
+        activeModalRef.current !== null ||
+        activeBoosterRef.current !== null ||
+        movesRef.current <= 0 ||
+        isAnimatingRef.current ||
+        touchStartRef.current !== null
+      ) {
+        return;
+      }
+      const move = hintMoveFinderRef.current(boardRef.current, crateRef.current);
+      if (!move || move.length === 0) return;
+
+      setHintedMatchIndices(move);
+      hintAnimation.setValue(0);
+      const animation = Animated.loop(
+        Animated.sequence([
+          Animated.timing(hintAnimation, {
+            toValue: 1,
+            duration: 520,
+            easing: Easing.inOut(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.timing(hintAnimation, {
+            toValue: 0,
+            duration: 520,
+            easing: Easing.inOut(Easing.quad),
+            useNativeDriver: true,
+          }),
+        ]),
+      );
+      hintLoopRef.current = animation;
+      animation.start();
+    }, 4000);
+
+    return () => {
+      if (hintTimeoutRef.current) {
+        clearTimeout(hintTimeoutRef.current);
+        hintTimeoutRef.current = null;
+      }
+      hintLoopRef.current?.stop();
+      hintLoopRef.current = null;
+      hintAnimation.stopAnimation();
+    };
+  }, [
+    activeBooster,
+    activeModal,
+    board,
+    boardMask,
+    crateCells,
+    gameOver,
+    hintActivity,
+    hintAnimation,
+    moves,
+    result,
+    screen,
+    showSugarCrush,
+  ]);
 
   const ensurePlayableBoard = (
     sourceBoard: string[],
@@ -4505,7 +4828,7 @@ export default function GameScreen() {
       settleAnimation.stopAnimation();
       dropAnimation.setValue((fromRow - toRow) * tileSize);
       settleAnimation.setValue(0);
-      const fallDuration = Math.min(245, 105 + Math.abs(fromRow - toRow) * 16);
+      const fallDuration = Math.min(190, 80 + Math.abs(fromRow - toRow) * 14);
       anims.push(Animated.sequence([
         Animated.timing(dropAnimation, {
           toValue: 0,
@@ -4516,14 +4839,14 @@ export default function GameScreen() {
         Animated.parallel([
           Animated.sequence([
             Animated.timing(dropAnimation, {
-              toValue: -tileSize * 0.075,
-              duration: 48,
+              toValue: -tileSize * 0.045,
+              duration: 34,
               easing: Easing.out(Easing.quad),
               useNativeDriver: true,
             }),
             Animated.timing(dropAnimation, {
               toValue: 0,
-              duration: 82,
+              duration: 56,
               easing: Easing.inOut(Easing.quad),
               useNativeDriver: true,
             }),
@@ -4531,13 +4854,13 @@ export default function GameScreen() {
           Animated.sequence([
             Animated.timing(settleAnimation, {
               toValue: 1,
-              duration: 45,
+              duration: 36,
               easing: Easing.out(Easing.quad),
               useNativeDriver: true,
             }),
             Animated.timing(settleAnimation, {
               toValue: 0,
-              duration: 105,
+              duration: 76,
               easing: Easing.out(Easing.quad),
               useNativeDriver: true,
             }),
@@ -5483,6 +5806,7 @@ export default function GameScreen() {
       : dy < 0 ? 'UP' : 'DOWN';
 
   const handleSwipeMove = (startIndex: number, direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => {
+    resetHintIdleTimer();
     const targetIndex = getSwapTarget(startIndex, direction);
     if (targetIndex === -1) return;
     cascadeCountRef.current = 1;
@@ -5651,6 +5975,7 @@ export default function GameScreen() {
   };
 
   const handlePointerDown = (event: any, index: number) => {
+    resetHintIdleTimer();
     const boosterActive = activeBoosterRef.current !== null;
     if (gameOverRef.current || (!boosterActive && movesRef.current <= 0)) return;
     const { x, y } = getPointerPosition(event);
@@ -5692,6 +6017,7 @@ export default function GameScreen() {
   };
 
   const handleBoardPointerUp = (event: any, index: number) => {
+    resetHintIdleTimer();
     const start = touchStartRef.current;
     if (!start) return;
 
@@ -5721,6 +6047,7 @@ export default function GameScreen() {
   tileInteractionHandlersRef.current = { handleBoardPointerUp };
 
   const handlePointerUp = (event: any) => {
+    resetHintIdleTimer();
     const start = touchStartRef.current;
     if (!start) return;
     const { x, y } = getPointerPosition(event);
@@ -5738,6 +6065,7 @@ export default function GameScreen() {
   };
 
   const handlePointerCancel = () => {
+    resetHintIdleTimer();
     touchStartRef.current = null;
   };
 
@@ -5769,6 +6097,7 @@ export default function GameScreen() {
           );
         },
         onPanResponderGrant: (event) => {
+          resetHintIdleTimer();
           swipeHandled = false;
           const { x, y } = getPointerPosition(event);
           const boardIndex = getBoardCellIndex(x, y);
@@ -5794,6 +6123,7 @@ export default function GameScreen() {
           );
         },
         onPanResponderRelease: (_, gestureState) => {
+          resetHintIdleTimer();
           touchStartRef.current = null;
           if (swipeHandled) return;
           swipeHandled = true;
@@ -5811,6 +6141,7 @@ export default function GameScreen() {
           }
         },
         onPanResponderTerminate: () => {
+          resetHintIdleTimer();
           swipeHandled = true;
           touchStartRef.current = null;
         },
@@ -6308,12 +6639,12 @@ export default function GameScreen() {
         });
     return (
       <View style={styles.homeScreen}>
-        <StatusBar barStyle="dark-content" translucent backgroundColor="transparent" />
+        <ExpoStatusBar style="dark" />
         <View
           style={[
             styles.homeHeader,
             isLandscape && styles.homeHeaderLandscape,
-            { top: Platform.OS === 'ios' ? 45 : (StatusBar.currentHeight ?? 0) + 7 },
+            { top: Platform.OS === 'ios' ? 45 : insets.top + 7 },
           ]}
         >
           <View pointerEvents="none" style={styles.homeHeaderStripeLayer}>
@@ -6418,7 +6749,10 @@ export default function GameScreen() {
               });
               setActiveModal('shop');
             }}
-            style={styles.removeAdsNudge}
+            style={[
+              styles.removeAdsNudge,
+              { top: Platform.OS === 'ios' ? 119 : insets.top + 82 },
+            ]}
           >
             <Text style={styles.removeAdsNudgeText}>
               ✨  NO FORCED ADS · 30 DAYS  ·  {purchaseFlow.getPriceLabel('remove_ads_monthly_199')}
@@ -6755,7 +7089,7 @@ export default function GameScreen() {
                 top:
                   Platform.OS === 'ios'
                     ? 116
-                    : (StatusBar.currentHeight ?? 0) + 78,
+                    : insets.top + 78,
               },
             ]}
           >
@@ -7259,11 +7593,7 @@ export default function GameScreen() {
         { paddingTop: insets.top + (isLandscape ? 2 : 10) },
       ]}
     >
-      <StatusBar
-        barStyle="light-content"
-        translucent={Platform.OS === 'android'}
-        backgroundColor={Platform.OS === 'android' ? 'transparent' : '#E96F9C'}
-      />
+      <ExpoStatusBar style="light" />
       <ShopModal
         visible={activeModal === 'shop'}
         onClose={() => setActiveModal(null)}
@@ -7804,6 +8134,8 @@ export default function GameScreen() {
                   isDragged={draggedIndex === index}
                   isSwapTarget={swapTargetIndex === index}
                   isSpinningBomb={spinningBombIndex === index}
+                  isHinted={hintedMatchIndices.includes(index)}
+                  hintAnimation={hintAnimation}
                   impactAnimation={impactAnimationsByIndex.get(index) ?? null}
                   dropAnimation={candyId ? getCandyDropAnimation(candyId) : ZERO_ANIMATION}
                   settleAnimation={candyId ? getCandySettleAnimation(candyId) : ZERO_ANIMATION}
@@ -8523,11 +8855,11 @@ export default function GameScreen() {
         {targetFlights.map((flight) => {
           const popScale = flight.pop.interpolate({
             inputRange: [0, 1],
-            outputRange: [1, 1.55],
+            outputRange: [1, 1.22],
           });
           const shrinkScale = flight.progress.interpolate({
             inputRange: [0, 1],
-            outputRange: [1, 0.35],
+            outputRange: [1, 0.78],
           });
           const flightScale = Animated.multiply(popScale, shrinkScale);
           const rotation = flight.progress.interpolate({
@@ -8538,7 +8870,7 @@ export default function GameScreen() {
             inputRange: [0, 0.25, 0.75, 1],
             outputRange: [0, 0.9, 0.8, 0],
           });
-          const tokenSize = Math.max(30, tileSize * 0.62);
+          const tokenSize = Math.max(30, tileSize * 0.76);
           const linearY = flight.progress.interpolate({
             inputRange: [0, 1],
             outputRange: [
@@ -8559,11 +8891,7 @@ export default function GameScreen() {
             ],
           });
           const tokenY = Animated.subtract(linearY, arc);
-          const sparkOpacity = flight.progress.interpolate({
-            inputRange: [0, 0.12, 0.42, 0.76, 1],
-            outputRange: [0, 0.7, 0.22, 0.58, 0],
-          });
-          const sparkSize = Math.max(7, tokenSize * 0.2);
+          const sparkSize = Math.max(6, tokenSize * 0.18);
 
           return (
             <React.Fragment key={flight.id}>
@@ -8576,11 +8904,11 @@ export default function GameScreen() {
                   width: tokenSize * 1.4,
                   height: tokenSize * 1.4,
                   borderRadius: tokenSize,
-                  backgroundColor: 'rgba(255,240,168,0.2)',
+                  backgroundColor: 'rgba(255,255,255,0.24)',
                   borderWidth: 2,
-                  borderColor: '#FFE45B',
+                  borderColor: '#FFFFFF',
                   opacity: glowOpacity,
-                  shadowColor: '#FFE45B',
+                  shadowColor: '#D9F3FF',
                   shadowOpacity: 0.9,
                   shadowRadius: 10,
                   zIndex: 599,
@@ -8591,48 +8919,81 @@ export default function GameScreen() {
                   ],
                 }}
               />
-              {[0.1, 0.2, 0.31, 0.43].map((trailOffset, sparkIndex) => (
-                <Animated.Text
-                  key={`${flight.id}-spark-${sparkIndex}`}
-                  pointerEvents="none"
-                  style={{
-                    position: 'absolute',
-                    left: -sparkSize / 2,
-                    top: -sparkSize / 2,
-                    width: sparkSize,
-                    height: sparkSize,
-                    color: '#FFFFFF',
-                    fontSize: sparkSize,
-                    lineHeight: sparkSize,
-                    textAlign: 'center',
-                    opacity: sparkOpacity,
-                    textShadowColor: '#FFFFFF',
-                    textShadowRadius: 7,
-                    transform: [
-                      {
-                        translateX: Animated.subtract(
-                          tokenX,
-                          (flight.targetX - flight.startX) * trailOffset,
-                        ),
-                      },
-                      {
-                        translateY: Animated.subtract(
-                          tokenY,
-                          (flight.targetY - flight.startY) * trailOffset,
-                        ),
-                      },
-                      {
-                        scale: flight.progress.interpolate({
-                          inputRange: [0, 0.5, 1],
-                          outputRange: [0.35, 1, 0.25],
-                        }),
-                      },
+              {[0.06, 0.12, 0.18, 0.24, 0.31, 0.38, 0.45, 0.52].map(
+                (trailOffset, sparkIndex) => {
+                  const trailProgress = flight.progress.interpolate({
+                    inputRange: [0, trailOffset, 1],
+                    outputRange: [0, 0, 1 - trailOffset],
+                  });
+                  const trailLinearY = trailProgress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [
+                      flight.startY - tokenSize / 2,
+                      flight.targetY - tokenSize / 2,
                     ],
-                  }}
-                >
-                  ✦
-                </Animated.Text>
-              ))}
+                  });
+                  const trailArc = Animated.multiply(
+                    Animated.multiply(
+                      trailProgress,
+                      Animated.subtract(1, trailProgress),
+                    ),
+                    flight.arcHeight * 4,
+                  );
+                  const trailX = trailProgress.interpolate({
+                    inputRange: [0, 0.5, 1],
+                    outputRange: [
+                      flight.startX - tokenSize / 2,
+                      (flight.startX + flight.targetX) / 2 - tokenSize / 2,
+                      flight.targetX - tokenSize / 2,
+                    ],
+                  });
+                  const trailY = Animated.subtract(trailLinearY, trailArc);
+                  const starSize = sparkSize * (sparkIndex % 3 === 0 ? 1.15 : 0.72);
+                  const opacity = flight.progress.interpolate({
+                    inputRange: [
+                      0,
+                      trailOffset,
+                      trailOffset + 0.1,
+                      trailOffset + 0.38,
+                      1,
+                    ],
+                    outputRange: [0, 0, 1, 0.42, 0],
+                  });
+
+                  return (
+                    <Animated.Text
+                      key={`${flight.id}-spark-${sparkIndex}`}
+                      pointerEvents="none"
+                      style={{
+                        position: 'absolute',
+                        left: -starSize / 2,
+                        top: -starSize / 2,
+                        width: starSize,
+                        height: starSize,
+                        color: '#FFFFFF',
+                        fontSize: starSize,
+                        lineHeight: starSize,
+                        textAlign: 'center',
+                        opacity,
+                        textShadowColor: '#FFFFFF',
+                        textShadowRadius: 7,
+                        transform: [
+                          { translateX: trailX },
+                          { translateY: trailY },
+                          {
+                            scale: flight.progress.interpolate({
+                              inputRange: [0, 0.5, 1],
+                              outputRange: [0.35, 1, 0.25],
+                            }),
+                          },
+                        ],
+                      }}
+                    >
+                      ✦
+                    </Animated.Text>
+                  );
+                },
+              )}
               <Animated.Image
                 source={flight.source}
                 resizeMode="contain"
@@ -9315,7 +9676,6 @@ const styles = StyleSheet.create({
   },
   removeAdsNudge: {
     position: 'absolute',
-    top: Platform.OS === 'ios' ? 119 : (StatusBar.currentHeight ?? 0) + 82,
     left: 18,
     right: 18,
     zIndex: 25,
@@ -10311,10 +10671,16 @@ const styles = StyleSheet.create({
   },
   targetCountTextWrap: {
     position: 'absolute',
-    right: -2,
-    bottom: -1,
-    minWidth: 18,
-    height: 19,
+    left: '50%',
+    bottom: -3,
+    minWidth: 20,
+    height: 17,
+    marginLeft: -10,
+    paddingHorizontal: 2,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#1B3B6F',
     alignItems: 'center',
     justifyContent: 'center',
   },

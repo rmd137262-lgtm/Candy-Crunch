@@ -4,7 +4,7 @@
     "slug": "candy-crush-puzzle-game",
     "owner": "mdrashidmdrashid794s-team",
     "version": "1.0.7",
-    "orientation": "default",
+    "orientation": "portrait",
     "icon": "./assets/images/app_icon.png",
     "scheme": "frontend",
     "userInterfaceStyle": "automatic",
@@ -79,6 +79,7 @@
         }
       ],
       "./plugins/withLevelPlayUnityAdapter",
+      "./plugins/withLevelPlayControllerActivity",
       "./plugins/withGradleVersion",
       "expo-asset"
     ],
