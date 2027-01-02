@@ -90,6 +90,7 @@ const MAX_LIVES = 5;
 const LIFE_RECHARGE_MS = 30 * 60 * 1000;
 const CANDY_SHATTER_DURATION_MS = 520;
 const MAX_EXPLOSION_PARTICLES = 28;
+const MAX_MATCH_BURST_PARTICLES = 64;
 const COLOR_BOMB_BOLT_TRAVEL_MS = 350;
 const COLOR_BOMB_LIGHTNING_HOLD_MS = 950;
 let tileSize = 34;
@@ -140,6 +141,7 @@ type CandyTileProps = {
   isSpinningBomb: boolean;
   impactAnimation: Animated.Value | null;
   dropAnimation: Animated.Value;
+  settleAnimation: Animated.Value;
   matchAnimation: Animated.Value;
   spinInterpolate: Animated.AnimatedInterpolation<string>;
   panResponder: ReturnType<typeof PanResponder.create>;
@@ -166,6 +168,7 @@ const CandyTile = React.memo(
     isSpinningBomb,
     impactAnimation,
     dropAnimation,
+    settleAnimation,
     matchAnimation,
     spinInterpolate,
     panResponder,
@@ -259,6 +262,18 @@ const CandyTile = React.memo(
             {
               transform: [
                 { translateY: dropAnimation },
+                {
+                  scaleX: settleAnimation.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [1, 1.08],
+                  }),
+                },
+                {
+                  scaleY: settleAnimation.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [1, 0.88],
+                  }),
+                },
                 ...(impactAnimation
                   ? [
                       {
@@ -337,6 +352,7 @@ const CandyTile = React.memo(
     previous.isSpinningBomb === next.isSpinningBomb &&
     previous.impactAnimation === next.impactAnimation &&
     previous.dropAnimation === next.dropAnimation &&
+    previous.settleAnimation === next.settleAnimation &&
     previous.matchAnimation === next.matchAnimation &&
     previous.spinInterpolate === next.spinInterpolate &&
     previous.panResponder === next.panResponder &&
@@ -1298,9 +1314,9 @@ type ExplosionParticle = {
   size: number;
   color: string;
   showBurst?: boolean;
+  isGlint?: boolean;
 };
 
-const BURST_CONFETTI_COLORS = ['#FFD166', '#FF4FA3', '#4DD8FF', '#B8F34A', '#FFFFFF'];
 const CodeConfettiParticle = React.memo(({ particle }: { particle: ExplosionParticle }) => {
   const progress = particle.progress;
   const translateX = progress.interpolate({
@@ -1407,8 +1423,8 @@ const CodeConfettiParticle = React.memo(({ particle }: { particle: ExplosionPart
       >
         <View
           style={{
-            width: particle.size * 0.34,
-            height: particle.size * 0.88,
+            width: particle.isGlint ? particle.size * 0.16 : particle.size * 0.34,
+            height: particle.isGlint ? particle.size : particle.size * 0.88,
             alignSelf: 'center',
             borderRadius: particle.size * 0.2,
             backgroundColor: particle.color,
@@ -1418,17 +1434,31 @@ const CodeConfettiParticle = React.memo(({ particle }: { particle: ExplosionPart
             elevation: 5,
           }}
         >
-          <View
-            style={{
-              position: 'absolute',
-              top: 1,
-              left: 1,
-              width: particle.size * 0.1,
-              height: particle.size * 0.28,
-              borderRadius: 2,
-              backgroundColor: 'rgba(255,255,255,0.86)',
-            }}
-          />
+          {particle.isGlint ? (
+            <View
+              style={{
+                position: 'absolute',
+                left: -particle.size * 0.42,
+                top: particle.size * 0.42,
+                width: particle.size,
+                height: particle.size * 0.16,
+                borderRadius: particle.size,
+                backgroundColor: '#FFFFFF',
+              }}
+            />
+          ) : (
+            <View
+              style={{
+                position: 'absolute',
+                top: 1,
+                left: 1,
+                width: particle.size * 0.1,
+                height: particle.size * 0.28,
+                borderRadius: 2,
+                backgroundColor: 'rgba(255,255,255,0.86)',
+              }}
+            />
+          )}
         </View>
       </Animated.View>
     </>
@@ -2019,6 +2049,7 @@ export default function GameScreen() {
   const candyIdsRef = useRef<string[]>([]);
   const nextCandyIdRef = useRef(0);
   const tileDropAnimsRef = useRef(new Map<string, Animated.Value>());
+  const tileSettleAnimsRef = useRef(new Map<string, Animated.Value>());
   const tileMatchAnimsRef = useRef(new Map<string, Animated.Value>());
   const tileInteractionHandlersRef = useRef<TileInteractionHandlers>({
     handleBoardPointerUp: () => {},
@@ -2036,6 +2067,10 @@ export default function GameScreen() {
   const targetCountScale = useRef<Record<TargetId, Animated.Value>>({
     crate: new Animated.Value(1),
     collection: new Animated.Value(1),
+  }).current;
+  const targetBadgeFlash = useRef<Record<TargetId, Animated.Value>>({
+    crate: new Animated.Value(0),
+    collection: new Animated.Value(0),
   }).current;
   const sugarCrushStartedRef = useRef(false);
   const cascadeCountRef = useRef(1);
@@ -2145,6 +2180,10 @@ export default function GameScreen() {
         animation.stopAnimation();
         animation.setValue(0);
       });
+      tileSettleAnimsRef.current.forEach((animation) => {
+        animation.stopAnimation();
+        animation.setValue(0);
+      });
       bombSpinLoop.current?.stop();
       bombSpinLoop.current = null;
       bombRingSpinLoop.current?.stop();
@@ -2194,6 +2233,14 @@ export default function GameScreen() {
     if (!animation) {
       animation = new Animated.Value(0);
       tileDropAnimsRef.current.set(candyId, animation);
+    }
+    return animation;
+  };
+  const getCandySettleAnimation = (candyId: string) => {
+    let animation = tileSettleAnimsRef.current.get(candyId);
+    if (!animation) {
+      animation = new Animated.Value(0);
+      tileSettleAnimsRef.current.set(candyId, animation);
     }
     return animation;
   };
@@ -3324,7 +3371,11 @@ export default function GameScreen() {
     });
   }, [currentLevel, highestUnlockedLevel, result]);
 
-  const triggerBoardBurst = (indices: number[], isCrateBreak = false) => {
+  const triggerBoardBurst = (
+    indices: number[],
+    isCrateBreak = false,
+    sourceBoard?: string[],
+  ) => {
     soundManager.playPop();
     if (!isCrateBreak && indices.length > 0) {
       setCharacterMatchSignal((signal) => signal + 1);
@@ -3333,23 +3384,17 @@ export default function GameScreen() {
     shatterGenerationRef.current += 1;
     setCandyShatterChunks([]);
     const now = Date.now();
-    const remainingParticles = MAX_EXPLOSION_PARTICLES;
-    const shardLimit = Math.min(18, remainingParticles);
-    const dotLimit = Math.min(10, remainingParticles - shardLimit);
-    const sampleIndices = (source: number[], limit: number) => {
-      const count = Math.min(source.length, limit);
-      return Array.from({ length: count }, (_, index) =>
-        source[Math.floor((index * source.length) / count)],
-      );
-    };
-
-    const newShards: ExplosionParticle[] = sampleIndices(indices, shardLimit).map((idx, particleIndex) => {
+    const particlesPerCandy = Math.max(
+      1,
+      Math.min(3, Math.floor(MAX_MATCH_BURST_PARTICLES / Math.max(1, indices.length))),
+    );
+    const particles: ExplosionParticle[] = indices.flatMap((idx, candyIndex) => {
       const col = idx % COLS;
       const row = Math.floor(idx / COLS);
       const cx = col * tileSize + tileSize / 2;
       const cy = row * tileSize + tileSize / 2;
 
-      const rawItem = board[idx] ?? boardRef.current?.[idx];
+      const rawItem = sourceBoard?.[idx] ?? boardRef.current?.[idx] ?? board[idx];
       const itemKey = String(
         typeof rawItem === 'object' && rawItem !== null
           ? ((rawItem as any).type ?? (rawItem as any).name ?? (rawItem as any).id ?? '')
@@ -3368,49 +3413,36 @@ export default function GameScreen() {
         else pColor = '#FF1744';
       }
 
-      const angle = (Math.PI * 2 * particleIndex) / 18 + Math.random() * 0.55;
-      const speed = tileSize * (0.32 + Math.random() * 0.38);
-      return {
-        id: `shard_${now}_${idx}_${particleIndex}`,
-        x: cx,
-        y: cy,
-        dx: Math.cos(angle) * speed,
-        dy: Math.sin(angle) * speed - tileSize * 0.16,
-        rotation: (Math.random() < 0.5 ? -1 : 1) * (120 + Math.random() * 240),
-        progress: new Animated.Value(0),
-        color: pColor,
-        size: tileSize * (0.1 + Math.random() * 0.06),
-      };
+      return Array.from({ length: particlesPerCandy }, (_, particleIndex) => {
+        const isGlint = particlesPerCandy > 1 && particleIndex === particlesPerCandy - 1;
+        const angle =
+          (Math.PI * 2 * particleIndex) / particlesPerCandy + Math.random() * 0.55;
+        const speed = tileSize * (0.42 + Math.random() * 0.42);
+        return {
+          id: `shard_${generation}_${now}_${idx}_${candyIndex}_${particleIndex}`,
+          x: cx,
+          y: cy,
+          dx: Math.cos(angle) * speed,
+          dy: Math.sin(angle) * speed - tileSize * 0.18,
+          rotation: (Math.random() < 0.5 ? -1 : 1) * (150 + Math.random() * 270),
+          progress: new Animated.Value(0),
+          color: isGlint ? '#FFFFFF' : pColor,
+          size: tileSize * (isGlint ? 0.3 : 0.12 + Math.random() * 0.06),
+          showBurst: isGlint,
+          isGlint,
+        };
+      });
     });
-
-    const newDots: ExplosionParticle[] = sampleIndices(indices, dotLimit).map((idx, dotIndex) => ({
-      id: `confetti_${now}_${idx}_${dotIndex}`,
-      x: (idx % COLS) * tileSize + tileSize / 2,
-      y: Math.floor(idx / COLS) * tileSize + tileSize / 2,
-      dx: (Math.random() - 0.5) * tileSize * 1.15,
-      dy: (Math.random() - 0.72) * tileSize * 0.9,
-      rotation: (Math.random() < 0.5 ? -1 : 1) * (180 + Math.random() * 360),
-      progress: new Animated.Value(0),
-      color: BURST_CONFETTI_COLORS[dotIndex % BURST_CONFETTI_COLORS.length],
-      size: tileSize * (0.18 + Math.random() * 0.12),
-      showBurst: dotIndex === 0,
-    }));
+    const newShards = particles.filter((particle) => !particle.isGlint);
+    const newDots = particles.filter((particle) => particle.isGlint);
 
     setShards(newShards);
     setBurstDots(newDots);
     const animations = [
-      ...newShards.map((particle) =>
+      ...particles.map((particle) =>
         Animated.timing(particle.progress, {
           toValue: 1,
-          duration: 440,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ),
-      ...newDots.map((particle) =>
-        Animated.timing(particle.progress, {
-          toValue: 1,
-          duration: 480,
+          duration: particle.isGlint ? 260 : 320,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
@@ -3500,20 +3532,28 @@ export default function GameScreen() {
       value.setValue(1);
       Animated.sequence([
         Animated.timing(value, {
-          toValue: 1.28,
-          duration: 90,
-          easing: Easing.out(Easing.quad),
+          toValue: 1.32,
+          duration: 75,
+          easing: Easing.out(Easing.back(1.7)),
           useNativeDriver: true,
         }),
         Animated.timing(value, {
           toValue: 1,
-          duration: 130,
+          duration: 125,
           easing: Easing.inOut(Easing.quad),
           useNativeDriver: true,
         }),
       ]).start();
     });
-
+    const flash = targetBadgeFlash[targetId];
+    flash.stopAnimation();
+    flash.setValue(0);
+    Animated.timing(flash, {
+      toValue: 1,
+      duration: 210,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: true,
+    }).start();
   };
 
   const completeTargetFlight = (id: string, targetId: TargetId, generation: number) => {
@@ -3607,7 +3647,7 @@ export default function GameScreen() {
                 startY,
                 targetX: targetCenterX,
                 targetY: targetCenterY,
-                arcHeight: Math.min(54, Math.max(24, Math.abs(targetCenterY - startY) * 0.1 + 18)),
+                arcHeight: Math.min(84, Math.max(34, Math.abs(targetCenterY - startY) * 0.12 + 30)),
                 rotation: (flightIndex % 2 === 0 ? 1 : -1) * 16,
               },
             ]);
@@ -3620,11 +3660,13 @@ export default function GameScreen() {
               }),
               Animated.timing(progress, {
                 toValue: 1,
-                duration: 360,
+                duration: 330,
                 easing: Easing.out(Easing.quad),
                 useNativeDriver: true,
               }),
-            ]).start(() => completeTargetFlight(id, targetId, generation));
+            ]).start(({ finished }) => {
+              if (finished) completeTargetFlight(id, targetId, generation);
+            });
           });
         });
       });
@@ -3880,6 +3922,7 @@ export default function GameScreen() {
     setCrateCells(startingCrates);
     candyIdsRef.current = playableStart.candyIds;
     tileDropAnimsRef.current.clear();
+    tileSettleAnimsRef.current.clear();
     tileMatchAnimsRef.current.clear();
     boardRef.current = newBoard;
     setBoard(newBoard);
@@ -4201,10 +4244,11 @@ export default function GameScreen() {
   if (matchedIndices.length > 0) {
     if (shatterMatchedCandies) {
       setShatteringIndices(matchedIndices);
+      if (!skipMatchedBurst) triggerBoardBurst(matchedIndices, false, currentBoard);
       triggerCandyShatter(matchedIndices, currentBoard);
     } else {
       setShatteringIndices([]);
-      if (!skipMatchedBurst) triggerBoardBurst(matchedIndices, false);
+      if (!skipMatchedBurst) triggerBoardBurst(matchedIndices, false, currentBoard);
     }
     addScore(matchedIndices.length * 60);
   }
@@ -4297,7 +4341,7 @@ export default function GameScreen() {
     crateHitPointsRef.current = remainingCrateHitPoints;
     setCrateCells(updatedCrates);
     if (crateHitIndices.size > 0) {
-      triggerBoardBurst(Array.from(crateHitIndices), true);
+      triggerBoardBurst(Array.from(crateHitIndices), true, currentBoard);
       triggerFlyToTarget('crate', Array.from(crateHitIndices), TARGET_ASSETS.crate);
       addScore(crateHitIndices.size * 60);
     }
@@ -4456,21 +4500,58 @@ export default function GameScreen() {
       if (fromRow === toRow) continue;
 
       const dropAnimation = getCandyDropAnimation(candyId);
+      const settleAnimation = getCandySettleAnimation(candyId);
       dropAnimation.stopAnimation();
+      settleAnimation.stopAnimation();
       dropAnimation.setValue((fromRow - toRow) * tileSize);
-      anims.push(
+      settleAnimation.setValue(0);
+      const fallDuration = Math.min(245, 105 + Math.abs(fromRow - toRow) * 16);
+      anims.push(Animated.sequence([
         Animated.timing(dropAnimation, {
           toValue: 0,
-          duration: Math.min(180, 150 + Math.abs(fromRow - toRow) * 5),
-          easing: Easing.out(Easing.quad),
+          duration: fallDuration,
+          easing: Easing.in(Easing.quad),
           useNativeDriver: true,
         }),
-      );
+        Animated.parallel([
+          Animated.sequence([
+            Animated.timing(dropAnimation, {
+              toValue: -tileSize * 0.075,
+              duration: 48,
+              easing: Easing.out(Easing.quad),
+              useNativeDriver: true,
+            }),
+            Animated.timing(dropAnimation, {
+              toValue: 0,
+              duration: 82,
+              easing: Easing.inOut(Easing.quad),
+              useNativeDriver: true,
+            }),
+          ]),
+          Animated.sequence([
+            Animated.timing(settleAnimation, {
+              toValue: 1,
+              duration: 45,
+              easing: Easing.out(Easing.quad),
+              useNativeDriver: true,
+            }),
+            Animated.timing(settleAnimation, {
+              toValue: 0,
+              duration: 105,
+              easing: Easing.out(Easing.quad),
+              useNativeDriver: true,
+            }),
+          ]),
+        ]),
+      ]));
     }
 
     candyIdsRef.current = newCandyIds;
     for (const [candyId] of tileDropAnimsRef.current) {
       if (!newCandyIds.includes(candyId)) tileDropAnimsRef.current.delete(candyId);
+    }
+    for (const [candyId] of tileSettleAnimsRef.current) {
+      if (!newCandyIds.includes(candyId)) tileSettleAnimsRef.current.delete(candyId);
     }
     for (const [candyId] of tileMatchAnimsRef.current) {
       if (!newCandyIds.includes(candyId)) tileMatchAnimsRef.current.delete(candyId);
@@ -4510,6 +4591,10 @@ export default function GameScreen() {
         if (!finished) {
           if (!isAnimatingRef.current) return;
           tileDropAnimsRef.current.forEach((animation) => {
+            animation.stopAnimation();
+            animation.setValue(0);
+          });
+          tileSettleAnimsRef.current.forEach((animation) => {
             animation.stopAnimation();
             animation.setValue(0);
           });
@@ -4655,7 +4740,7 @@ export default function GameScreen() {
               addBlastCell(index);
             }
           }
-          triggerBoardBurst(blastCells, false);
+          triggerBoardBurst(blastCells, false, currentBoard);
         } else {
           soundManager.playStripedBlast();
           triggerHapticImpact(Haptics.ImpactFeedbackStyle.Medium);
@@ -4700,7 +4785,7 @@ export default function GameScreen() {
               addBlastCell(index);
             }
           }
-          triggerBoardBurst(lineCells, false);
+          triggerBoardBurst(lineCells, false, currentBoard);
         }
       }
 
@@ -5176,7 +5261,7 @@ export default function GameScreen() {
       detonationStarted = true;
       setSupernovaCenter({ x: centerX, y: centerY });
       setShowSupernova(true);
-      triggerBoardBurst([bombIndex, ...targetIndices], false);
+      triggerBoardBurst([bombIndex, ...targetIndices], false, blastBoard);
       bombBlastAnim.setValue(0);
       supernovaAnim.setValue(0);
       screenShakeAnim.setValue(0);
@@ -5239,7 +5324,7 @@ export default function GameScreen() {
       });
     };
     if (!gameRootRef.current || !boardContainerRef.current) {
-      triggerBoardBurst(matchedIndices, false);
+      triggerBoardBurst(matchedIndices, false, blastBoard);
       finishBlast();
       return;
     }
@@ -7294,6 +7379,13 @@ export default function GameScreen() {
                     {targetBadges.map((target) => (
                       <Animated.View
                         key={target.id}
+                        ref={(view) => {
+                          if (view && typeof view === 'object' && 'measureInWindow' in view) {
+                            targetBadgeRefs.current[target.id] = view;
+                          } else {
+                            delete targetBadgeRefs.current[target.id];
+                          }
+                        }}
                         accessibilityRole="progressbar"
                         accessibilityLabel={`${target.label}: ${target.count} remaining`}
                         accessibilityValue={{ min: 0, max: 1000000, now: target.count }}
@@ -7312,13 +7404,43 @@ export default function GameScreen() {
                           resizeMode="contain"
                         />
                         <Animated.View
-                          ref={(view) => {
-                            if (view && typeof view === 'object' && 'measureInWindow' in view) {
-                              targetBadgeRefs.current[target.id] = view;
-                            } else {
-                              delete targetBadgeRefs.current[target.id];
-                            }
+                          pointerEvents="none"
+                          style={{
+                            position: 'absolute',
+                            width: targetIconSize,
+                            height: targetIconSize,
+                            borderRadius: targetIconSize / 2,
+                            backgroundColor: 'rgba(255,255,255,0.22)',
+                            opacity: targetBadgeFlash[target.id].interpolate({
+                              inputRange: [0, 0.14, 0.52, 1],
+                              outputRange: [0, 0.95, 0.48, 0],
+                            }),
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            transform: [
+                              {
+                                scale: targetBadgeFlash[target.id].interpolate({
+                                  inputRange: [0, 1],
+                                  outputRange: [0.65, 1.25],
+                                }),
+                              },
+                            ],
                           }}
+                        >
+                          <Text
+                            style={{
+                              color: '#FFFFFF',
+                              fontSize: targetIconSize * 0.64,
+                              lineHeight: targetIconSize * 0.72,
+                              fontWeight: '900',
+                              textShadowColor: '#FFF8C6',
+                              textShadowRadius: 8,
+                            }}
+                          >
+                            ✦
+                          </Text>
+                        </Animated.View>
+                        <Animated.View
                           style={[
                             styles.targetCountTextWrap,
                             { transform: [{ scale: targetCountScale[target.id] }] },
@@ -7684,6 +7806,7 @@ export default function GameScreen() {
                   isSpinningBomb={spinningBombIndex === index}
                   impactAnimation={impactAnimationsByIndex.get(index) ?? null}
                   dropAnimation={candyId ? getCandyDropAnimation(candyId) : ZERO_ANIMATION}
+                  settleAnimation={candyId ? getCandySettleAnimation(candyId) : ZERO_ANIMATION}
                   matchAnimation={candyId ? getCandyMatchAnimation(candyId) : ZERO_ANIMATION}
                   spinInterpolate={spinInterpolate}
                   panResponder={tilePanRespondersRef.current[index]}
@@ -8440,6 +8563,7 @@ export default function GameScreen() {
             inputRange: [0, 0.12, 0.42, 0.76, 1],
             outputRange: [0, 0.7, 0.22, 0.58, 0],
           });
+          const sparkSize = Math.max(7, tokenSize * 0.2);
 
           return (
             <React.Fragment key={flight.id}>
@@ -8467,22 +8591,23 @@ export default function GameScreen() {
                   ],
                 }}
               />
-              {[0.12, 0.24, 0.36].map((trailOffset, sparkIndex) => (
-                <Animated.View
+              {[0.1, 0.2, 0.31, 0.43].map((trailOffset, sparkIndex) => (
+                <Animated.Text
                   key={`${flight.id}-spark-${sparkIndex}`}
                   pointerEvents="none"
                   style={{
                     position: 'absolute',
-                    left: 0,
-                    top: 0,
-                    width: Math.max(3, tokenSize * 0.1),
-                    height: Math.max(3, tokenSize * 0.1),
-                    borderRadius: tokenSize,
-                    backgroundColor: '#FFF8C6',
+                    left: -sparkSize / 2,
+                    top: -sparkSize / 2,
+                    width: sparkSize,
+                    height: sparkSize,
+                    color: '#FFFFFF',
+                    fontSize: sparkSize,
+                    lineHeight: sparkSize,
+                    textAlign: 'center',
                     opacity: sparkOpacity,
-                    shadowColor: '#FFE45B',
-                    shadowOpacity: 0.9,
-                    shadowRadius: 5,
+                    textShadowColor: '#FFFFFF',
+                    textShadowRadius: 7,
                     transform: [
                       {
                         translateX: Animated.subtract(
@@ -8504,7 +8629,9 @@ export default function GameScreen() {
                       },
                     ],
                   }}
-                />
+                >
+                  ✦
+                </Animated.Text>
               ))}
               <Animated.Image
                 source={flight.source}
