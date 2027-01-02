@@ -119,7 +119,9 @@ const candyImageSize = (item: string) => ({
 });
 
 type TileInteractionHandlers = {
+  handleBoardPointerDown: (event: any, index: number) => void;
   handleBoardPointerUp: (event: any, index: number) => void;
+  handleBoardPointerCancel: () => void;
 };
 
 type CandyTileProps = {
@@ -211,9 +213,19 @@ const CandyTile = React.memo(
         },
       ]}
       {...(Platform.OS === 'web' ? {} : panResponder.panHandlers)}
+      onPointerDown={
+        Platform.OS === 'web'
+          ? (event) => interactionHandlers.current.handleBoardPointerDown(event, index)
+          : undefined
+      }
       onPointerUp={
         Platform.OS === 'web'
           ? (event) => interactionHandlers.current.handleBoardPointerUp(event, index)
+          : undefined
+      }
+      onPointerCancel={
+        Platform.OS === 'web'
+          ? () => interactionHandlers.current.handleBoardPointerCancel()
           : undefined
       }
     >
@@ -228,6 +240,7 @@ const CandyTile = React.memo(
           }}
         >
           <Image
+            fadeDuration={0}
             source={crateSource}
             style={{ width: tileSize * 2.1, height: tileSize * 2.1 }}
             resizeMode="contain"
@@ -260,6 +273,7 @@ const CandyTile = React.memo(
         </View>
       ) : item && !isShattering ? (
         <Animated.View
+          pointerEvents="none"
           style={[
             styles.candyClip,
             { width: tileSize, height: tileSize },
@@ -427,6 +441,7 @@ const renderCandyAppearance = (
   if (item === 'bomb') {
     return (
       <Animated.Image
+        fadeDuration={0}
         source={CANDY_ASSETS.bomb}
         style={[
           { width: size, height: size },
@@ -448,6 +463,7 @@ const renderCandyAppearance = (
         ]}
       >
         <Image
+          fadeDuration={0}
           source={CANDY_ASSETS.fish}
           style={{ width: size * 0.92, height: size * 0.92, tintColor: color }}
           resizeMode="contain"
@@ -599,6 +615,14 @@ const TARGET_ASSETS: Record<string, any> = {
   framed_jelly: require('../assets/images/target_framed_jelly.png'),
   strawberry: require('../assets/images/target_strawberry_jelly.png'),
 };
+const GAMEPLAY_BACKGROUND_ASSET = require('../assets/images/gameplay_map_bg.png');
+const GAMEPLAY_IMAGE_ASSETS = Array.from(
+  new Set([
+    ...Object.values(CANDY_ASSETS),
+    ...Object.values(TARGET_ASSETS),
+    GAMEPLAY_BACKGROUND_ASSET,
+  ]),
+);
 
 const GAME_LEVELS = [
   {
@@ -1876,6 +1900,33 @@ export default function GameScreen() {
   const progressAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
+    if (
+      Platform.OS === 'web' ||
+      typeof Image.resolveAssetSource !== 'function'
+    ) {
+      return;
+    }
+
+    const imageUris = Array.from(
+      new Set(
+        GAMEPLAY_IMAGE_ASSETS.map((source) => Image.resolveAssetSource(source)?.uri).filter(
+          (uri): uri is string => Boolean(uri),
+        ),
+      ),
+    );
+    void Promise.all(
+      imageUris.map(async (uri) => {
+        const prefetched = await Image.prefetch(uri);
+        if (!prefetched) {
+          throw new Error(`Image prefetch returned false for ${uri}.`);
+        }
+      }),
+    ).catch((error) => {
+      console.error('Failed to preload gameplay images:', error);
+    });
+  }, []);
+
+  useEffect(() => {
     Animated.timing(progressAnim, {
       toValue: 1,
       duration: 2500,
@@ -2082,7 +2133,9 @@ export default function GameScreen() {
     (currentBoard: string[], blockedCells?: number[]) => number[] | null
   >(() => null);
   const tileInteractionHandlersRef = useRef<TileInteractionHandlers>({
+    handleBoardPointerDown: () => {},
     handleBoardPointerUp: () => {},
+    handleBoardPointerCancel: () => {},
   });
   const movesRef = useRef<number>(STARTING_MOVES);
   const crateRef = useRef<number[]>([]);
@@ -2177,8 +2230,6 @@ export default function GameScreen() {
   const colorBombLightningIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const gameRootRef = useRef<View>(null);
   const boardContainerRef = useRef<View>(null);
-  const boardGridRef = useRef<View>(null);
-  const boardGridBoundsRef = useRef({ x: 0, y: 0, width: 0, height: 0 });
   const targetBadgeRefs = useRef<Partial<Record<TargetId, View>>>({});
 
   const resetHintIdleTimer = () => {
@@ -5799,7 +5850,7 @@ export default function GameScreen() {
 
     return targetIndex;
   };
-  const getSwipeThreshold = () => Math.max(10, Math.min(12, tileSize * 0.3));
+  const getSwipeThreshold = () => Math.max(8, Math.min(12, tileSize * 0.24));
   const getSwipeDirection = (dx: number, dy: number): 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' =>
     Math.abs(dx) > Math.abs(dy)
       ? dx > 0 ? 'RIGHT' : 'LEFT'
@@ -5954,46 +6005,36 @@ export default function GameScreen() {
   const getPointerPosition = (event: any) => {
     const native = event?.nativeEvent ?? event;
     const point = native.changedTouches?.[0] ?? native.touches?.[0] ?? native;
+    const prefersViewportCoordinates = Platform.OS === 'web';
     return {
-      x: point.pageX ?? point.clientX ?? 0,
-      y: point.pageY ?? point.clientY ?? 0,
+      x: prefersViewportCoordinates
+        ? point.clientX ?? point.pageX ?? 0
+        : point.pageX ?? point.clientX ?? 0,
+      y: prefersViewportCoordinates
+        ? point.clientY ?? point.pageY ?? 0
+        : point.pageY ?? point.clientY ?? 0,
     };
-  };
-
-  const getBoardCellIndex = (pageX: number, pageY: number) => {
-    const { x, y, width, height } = boardGridBoundsRef.current;
-    const localX = pageX - x;
-    const localY = pageY - y;
-    if (width <= 0 || height <= 0 || localX < 0 || localY < 0 || localX >= width || localY >= height) {
-      return -1;
-    }
-
-    const fromCol = Math.floor(localX / tileSize);
-    const fromRow = Math.floor(localY / tileSize);
-    if (fromCol < 0 || fromCol >= COLS || fromRow < 0 || fromRow >= ROWS) return -1;
-    return fromRow * COLS + fromCol;
   };
 
   const handlePointerDown = (event: any, index: number) => {
     resetHintIdleTimer();
     const boosterActive = activeBoosterRef.current !== null;
-    if (gameOverRef.current || (!boosterActive && movesRef.current <= 0)) return;
-    const { x, y } = getPointerPosition(event);
-    const boardIndex = getBoardCellIndex(x, y);
-    const startIndex = boardIndex >= 0 ? boardIndex : index;
     if (
-      !isPlayableIndex(startIndex) ||
-      (!boosterActive && crateRef.current.includes(startIndex))
+      gameOverRef.current ||
+      isAnimatingRef.current ||
+      touchStartRef.current !== null ||
+      (!boosterActive && movesRef.current <= 0)
     ) {
       return;
     }
-    touchStartRef.current = { x, y, index: startIndex };
-  };
-
-  const handleBoardPointerDown = (event: any) => {
     const { x, y } = getPointerPosition(event);
-    const index = getBoardCellIndex(x, y);
-    if (index >= 0) handlePointerDown(event, index);
+    if (
+      !isPlayableIndex(index) ||
+      (!boosterActive && crateRef.current.includes(index))
+    ) {
+      return;
+    }
+    touchStartRef.current = { x, y, index };
   };
 
   const handlePointerMove = (event: any) => {
@@ -6028,9 +6069,8 @@ export default function GameScreen() {
     touchStartRef.current = null;
 
     if (activeBoosterRef.current) {
-      const releaseIndex = getBoardCellIndex(x, y);
       if (
-        start.index === (releaseIndex >= 0 ? releaseIndex : index) &&
+        start.index === index &&
         Math.abs(dx) <= threshold &&
         Math.abs(dy) <= threshold
       ) {
@@ -6044,29 +6084,14 @@ export default function GameScreen() {
     }
   };
 
-  tileInteractionHandlersRef.current = { handleBoardPointerUp };
-
-  const handlePointerUp = (event: any) => {
-    resetHintIdleTimer();
-    const start = touchStartRef.current;
-    if (!start) return;
-    const { x, y } = getPointerPosition(event);
-    const dx = x - start.x;
-    const dy = y - start.y;
-    const threshold = getSwipeThreshold();
-    touchStartRef.current = null;
-
-    if (
-      !activeBoosterRef.current &&
-      (Math.abs(dx) > threshold || Math.abs(dy) > threshold)
-    ) {
-      handleSwipeMoveRef.current(start.index, getSwipeDirection(dx, dy));
-    }
-  };
-
   const handlePointerCancel = () => {
     resetHintIdleTimer();
     touchStartRef.current = null;
+  };
+  tileInteractionHandlersRef.current = {
+    handleBoardPointerDown: handlePointerDown,
+    handleBoardPointerUp,
+    handleBoardPointerCancel: handlePointerCancel,
   };
 
   const clearDrag = () => {
@@ -6084,24 +6109,21 @@ export default function GameScreen() {
       let swipeStartIndex = index;
 
       return PanResponder.create({
-        onStartShouldSetPanResponder: (event) => {
-          const { x, y } = getPointerPosition(event);
-          const boardIndex = getBoardCellIndex(x, y);
-          const touchIndex = boardIndex >= 0 ? boardIndex : index;
+        onStartShouldSetPanResponder: () => {
           return (
             !gameOverRef.current &&
             !isAnimatingRef.current &&
-            isPlayableIndex(touchIndex) &&
+            isPlayableIndex(index) &&
             (activeBoosterRef.current !== null ||
-              (movesRef.current > 0 && !crateRef.current.includes(touchIndex)))
+              (movesRef.current > 0 && !crateRef.current.includes(index)))
           );
         },
         onPanResponderGrant: (event) => {
           resetHintIdleTimer();
           swipeHandled = false;
           const { x, y } = getPointerPosition(event);
-          const boardIndex = getBoardCellIndex(x, y);
-          swipeStartIndex = boardIndex >= 0 ? boardIndex : index;
+          swipeStartIndex = index;
+          touchStartRef.current = { x, y, index };
         },
         onPanResponderMove: (_, gestureState) => {
           if (swipeHandled) return;
@@ -6117,10 +6139,9 @@ export default function GameScreen() {
           swipeHandled = true;
           if (activeBoosterRef.current) return;
 
-          handleSwipeMoveRef.current(
-            swipeStartIndex,
-            getSwipeDirection(dx, dy),
-          );
+          const startIndex = swipeStartIndex;
+          touchStartRef.current = null;
+          handleSwipeMoveRef.current(startIndex, getSwipeDirection(dx, dy));
         },
         onPanResponderRelease: (_, gestureState) => {
           resetHintIdleTimer();
@@ -6144,6 +6165,7 @@ export default function GameScreen() {
           resetHintIdleTimer();
           swipeHandled = true;
           touchStartRef.current = null;
+          if (!isAnimatingRef.current) clearDrag();
         },
         onPanResponderTerminationRequest: () => false,
       });
@@ -6595,9 +6617,11 @@ export default function GameScreen() {
       inputRange: [0, 1],
       outputRange: ['0%', '100%'],
     });
+
     return (
       <ImageBackground
         source={require('../assets/images/loading_screen.png')}
+        fadeDuration={0}
         style={loadingStyles.fullScreen}
         resizeMode="cover"
       >
@@ -7625,7 +7649,8 @@ export default function GameScreen() {
       />
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         <ImageBackground
-          source={require('../assets/images/gameplay_map_bg.png')}
+          source={GAMEPLAY_BACKGROUND_ASSET}
+          fadeDuration={0}
           resizeMode="cover"
           style={[
             StyleSheet.absoluteFillObject,
@@ -7729,6 +7754,7 @@ export default function GameScreen() {
                         ]}
                       >
                         <Image
+                          fadeDuration={0}
                           source={target.source}
                           style={{ width: targetIconSize, height: targetIconSize }}
                           resizeMode="contain"
@@ -7843,31 +7869,17 @@ export default function GameScreen() {
           style={[
             styles.boardContainer,
             { width: renderedBoardWidth + 14, height: renderedBoardHeight + 14 },
+            Platform.OS === 'web' && ({ touchAction: 'none', userSelect: 'none' } as any),
           ]}
         >
           <View
-            ref={boardGridRef}
-            onLayout={() => {
-              boardGridRef.current?.measureInWindow((x, y, width, height) => {
-                boardGridBoundsRef.current = { x, y, width, height };
-              });
-            }}
             style={[
               styles.board,
               { width: renderedBoardWidth, height: renderedBoardHeight },
+              Platform.OS === 'web' && ({ touchAction: 'none', userSelect: 'none' } as any),
             ]}
             // @ts-ignore
-            onPointerDown={Platform.OS === 'web' ? handleBoardPointerDown : undefined}
-            // @ts-ignore
-            onPointerCancel={Platform.OS === 'web' ? handlePointerCancel : undefined}
             onPointerMove={Platform.OS === 'web' ? handlePointerMove : undefined}
-            onTouchMove={Platform.OS === 'web' ? handlePointerMove : undefined}
-            onPointerUp={Platform.OS === 'web' ? handlePointerUp : undefined}
-            onTouchStart={Platform.OS !== 'web' ? handleBoardPointerDown : undefined}
-            onTouchEnd={
-              Platform.OS === 'web' ? handlePointerUp : handlePointerCancel
-            }
-            onTouchCancel={handlePointerCancel}
           >
             {/* Real Flying Shards that Scatter and Drop (Tukde hokar bikharne wala effect) */}
             {shards.map((particle) => (
